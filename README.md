@@ -13,3 +13,14 @@ This is a maintained fork of [ArkServerApi/ASE-Plugins](https://github.com/ArkSe
 - **ArkShop 3.06:** points and purchase safety (64-bit amounts, `MaxAmountPerCommand`, atomic spending, refunds), crash protection, kit data safety, database fixes and library updates, and sell entries that give items (`Gives`) or run commands (`Commands`). Still being tested in game; offered upstream once that is done.
 
 Both bundle nlohmann/json 3.12.0 and build with Visual Studio 2026 (v145 toolset).
+
+### Building
+
+The projects find the server API by a relative path, so clone the [AseApi fork](https://github.com/bushome/AseApi) **next to** this repository, as a folder named `ARK-Server-API` (the name the upstream projects use):
+
+```
+<any folder>\ARK-Server-API  git clone https://github.com/bushome/AseApi.git ARK-Server-API
+<any folder>\ASE-Plugins     this repository
+```
+
+The AseApi fork carries its `out_lib\ArkApi.lib`, so the API doesn't need building. Then build `Permissions\Permissions.sln` (**Ark / x64**) and `ArkShop\ArkShop.sln` (**Release / x64**). The `ARK-Server-API` submodule listed in `.gitmodules` is upstream's and isn't used by these paths.
