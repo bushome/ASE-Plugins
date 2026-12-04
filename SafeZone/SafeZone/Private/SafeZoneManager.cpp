@@ -275,8 +275,8 @@ namespace SafeZones
 		if (actor->ActorHasTag(SZ_IGNORE_TAG))
 			return false;
 
-		const uint64 teamid_damaged = actor->TargetingTeamField();
-		const uint64 teamid_causer = CausedByActor->TargetingTeamField();
+		const int teamid_damaged = actor->TargetingTeamField();
+		const int teamid_causer = CausedByActor->TargetingTeamField();
 
 		if (actor
 			&& actor->IsA(APrimalCharacter::GetPrivateStaticClass()))

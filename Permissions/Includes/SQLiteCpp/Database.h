@@ -3,7 +3,7 @@
  * @ingroup SQLiteCpp
  * @brief   Management of a SQLite Database Connection.
  *
- * Copyright (c) 2012-2025 Sebastien Rombauts (sebastien.rombauts@gmail.com)
+ * Copyright (c) 2012-2026 Sebastien Rombauts (sebastien.rombauts@gmail.com)
  *
  * Distributed under the MIT License (MIT) (See accompanying file LICENSE.txt
  * or copy at http://opensource.org/licenses/MIT)
@@ -40,7 +40,7 @@ __IPHONE_OS_VERSION_MIN_REQUIRED < __IPHONE_13_0
         #undef SQLITECPP_HAVE_STD_FILESYSTEM
     #endif
     #if !__has_include(<experimental/filesystem>)
-        #undef SQLITECPP_HAVE_EXPERIMENTAL_FILESYSTEM
+        #undef SQLITECPP_HAVE_STD_EXPERIMENTAL_FILESYSTEM
     #endif
 #endif
 
@@ -64,6 +64,8 @@ namespace filesystem = experimental::filesystem;
 
 #endif // SQLITECPP_HAVE_STD_EXPERIMENTAL_FILESYSTEM
 
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string.h>
 
@@ -129,7 +131,7 @@ struct Header {
     unsigned char minEmbeddedPayloadFrac;
     unsigned char leafPayloadFrac;
     unsigned long fileChangeCounter;
-    unsigned long  databaseSizePages;
+    unsigned long databaseSizePages;
     unsigned long firstFreelistTrunkPage;
     unsigned long totalFreelistPages;
     unsigned long schemaCookie;
@@ -536,6 +538,19 @@ public:
     void key(const std::string& aKey) const;
 
     /**
+    * @brief Set the key for the current sqlite database instance from a binary buffer.
+    *
+    *  The explicit size supports arbitrary binary data and lets callers avoid storing sensitive keys in a
+    *  std::string. The codec controls its internal key storage.
+    *
+    * @param[in] apKey  Buffer containing the key to decode/encode the database (nullptr if aSize is zero)
+    * @param[in] aSize  Size of the key buffer in bytes
+    *
+    * @throw SQLite::Exception in case of error
+    */
+    void key(const void* apKey, std::size_t aSize) const;
+
+    /**
     * @brief Reset the key for the current sqlite database instance.
     *
     *  This is the equivalent of the sqlite3_rekey call and should thus be called
@@ -550,6 +565,20 @@ public:
     * @throw SQLite::Exception in case of error
     */
     void rekey(const std::string& aNewKey) const;
+
+    /**
+    * @brief Reset the key for the current sqlite database instance from a binary buffer.
+    *
+    *  The explicit size supports arbitrary binary data and lets callers avoid storing sensitive keys in a
+    *  std::string. The codec controls its internal key storage. Pass a zero-size buffer to decrypt the
+    *  database.
+    *
+    * @param[in] apNewKey  Buffer containing the new key to encode the database (nullptr if aSize is zero)
+    * @param[in] aSize     Size of the new key buffer in bytes
+    *
+    * @throw SQLite::Exception in case of error
+    */
+    void rekey(const void* apNewKey, std::size_t aSize) const;
 
     /**
     * @brief Test if a file contains an unencrypted database.

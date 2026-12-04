@@ -4,6 +4,8 @@
 #include "SafeZones.h"
 #include "SzTools.h"
 
+#include <limits>
+
 
 namespace SafeZones::Hooks
 {
@@ -225,7 +227,11 @@ namespace SafeZones::Hooks
 			if (!map_spawn_points.empty())
 			{
 				auto spawn_list = map_spawn_points.value(spawnName.ToString(), nlohmann::json::array());
-				const int idx = FMath::RandRange(0, (spawn_list.size() - 1));
+				const auto spawn_count = spawn_list.size();
+				if (!spawn_list.is_array() || spawn_count == 0 || spawn_count > (std::numeric_limits<int32>::max)())
+					return;
+
+				const int32 idx = FMath::RandHelper(static_cast<int32>(spawn_count));
 
 				const std::vector<float> spawn = spawn_list[idx];
 

@@ -7,5 +7,5 @@
   ArkShop, rebuild this project with compatible Connector/C headers and a replacement
   `ArkShop/Libs/libmariadb.lib`. The connector license is in `Includes/mysql/COPYING.libmariadb`.
   [Connector/C 3.4.11 source](https://github.com/mariadb-corporation/mariadb-connector-c/tree/v3.4.11).
-- zlib 1.3.2 is linked for Connector/C. Its license is in `Libs/LICENSE-zlib.txt`.
-  [zlib 1.3.2 source](https://github.com/madler/zlib/tree/v1.3.2).
+- zlib 1.4 is linked for Connector/C. Its license is in `Libs/LICENSE-zlib.txt`.
+  [zlib 1.4 source](https://github.com/madler/zlib/tree/v1.4).
