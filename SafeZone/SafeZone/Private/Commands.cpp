@@ -232,14 +232,7 @@ namespace SafeZones::Commands
 			return;
 		}
 
-		auto& default_safe_zones = SafeZoneManager::Get().GetDefaultSafeZones();
-		for (const auto& name : default_safe_zones)
-		{
-			SafeZoneManager::Get().RemoveSafeZone(name);
-		}
-
-		SafeZoneManager::Get().ClearAllTriggerSpheres();
-		SafeZoneManager::Get().ReadSafeZones();
+		SafeZoneManager::Get().ReloadConfiguredZones();
 
 		ArkApi::GetApiUtils().SendServerMessage(shooter_controller, {0, 1, 0}, "Reloaded config");
 	}
@@ -259,14 +252,7 @@ namespace SafeZones::Commands
 			return;
 		}
 
-		auto& default_safe_zones = SafeZoneManager::Get().GetDefaultSafeZones();
-		for (const auto& name : default_safe_zones)
-		{
-			SafeZoneManager::Get().RemoveSafeZone(name);
-		}
-
-		SafeZoneManager::Get().ClearAllTriggerSpheres();
-		SafeZoneManager::Get().ReadSafeZones();
+		SafeZoneManager::Get().ReloadConfiguredZones();
 
 		rep = L"Reloaded config";
 		c->SendMessageW(p->Id, 0, &rep);
@@ -352,6 +338,9 @@ namespace SafeZones::Commands
 		new_zone["PreventStructureDamage"] = false;
 		new_zone["PreventFriendlyFire"] = false;
 		new_zone["PreventWildDinoDamage"] = false;
+		new_zone["PlayerDamageMultiplier"] = 1.0f;
+		new_zone["DinoDamageMultiplier"] = 1.0f;
+		new_zone["StructureDamageMultiplier"] = 1.0f;
 		new_zone["PreventBuilding"] = false;
 		new_zone["KillWildDinos"] = false;
 		new_zone["OnlyKillAggressiveDinos"] = false;

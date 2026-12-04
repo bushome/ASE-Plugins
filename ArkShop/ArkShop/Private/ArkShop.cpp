@@ -1193,22 +1193,12 @@ void Unload()
 	ArkShop::StoreSell::Unload();
 }
 
-extern "C" __declspec(dllexport) void Plugin_Unload()
+extern "C" __declspec(dllexport) void Plugin_Init()
 {
-	// Stop threads here
-	ArkApi::GetCommands().RemoveOnTimerCallback("RewardTimer");
+	Load();
 }
 
-BOOL APIENTRY DllMain(HMODULE /*hModule*/, DWORD ul_reason_for_call, LPVOID /*lpReserved*/)
+extern "C" __declspec(dllexport) void Plugin_Unload()
 {
-	switch (ul_reason_for_call)
-	{
-	case DLL_PROCESS_ATTACH:
-		Load();
-		break;
-	case DLL_PROCESS_DETACH:
-		Unload();
-		break;
-	}
-	return TRUE;
+	Unload();
 }

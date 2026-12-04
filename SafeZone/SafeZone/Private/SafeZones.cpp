@@ -1,7 +1,10 @@
 #include "SafeZones.h"
 
 #include <windows.h>
+#include <algorithm>
+#include <cmath>
 #include <fstream>
+#include <limits>
 
 #include "SafeZoneManager.h"
 #include "Hooks.h"
@@ -13,6 +16,64 @@
 
 namespace SafeZones
 {
+	namespace
+	{
+		bool loaded = false;
+		bool commands_started = false;
+
+		void ValidateZoneConfig(const nlohmann::ordered_json& candidate)
+		{
+			const auto zones = candidate.value("SafeZones", nlohmann::ordered_json::array());
+			if (!zones.is_array())
+				throw std::runtime_error("SafeZones must be an array");
+
+			for (const auto& zone : zones)
+			{
+				if (!zone.is_object())
+					throw std::runtime_error("Each SafeZones entry must be an object");
+				for (const char* key : {"Name", "ForMap"})
+					zone.value(key, "");
+				for (const char* key : {"PreventPVP", "PreventFriendlyFire", "PreventWildDinoDamage", "PreventStructureDamage",
+					"PreventBuilding", "KillWildDinos", "OnlyKillAggressiveDinos", "PreventLeaving", "PreventEntering",
+					"EnableEvents", "ScreenNotifications", "ChatNotifications", "GiveDinosInCryopod", "ShowBubble"})
+					zone.value(key, false);
+				const auto radius = zone.find("Radius");
+				if (radius != zone.end() && (!radius->is_number_integer() || radius->get<double>() < 0 ||
+					radius->get<double>() > (std::numeric_limits<int>::max)()))
+					throw std::runtime_error("Radius must be a nonnegative integer");
+				const auto messages = zone.value("Messages", nlohmann::ordered_json::array());
+				if (!messages.is_array() || !std::all_of(messages.begin(), messages.end(), [](const auto& msg) { return msg.is_string(); }))
+					throw std::runtime_error("Zone Messages must be an array of strings");
+				for (const char* key : {"PlayerDamageMultiplier", "DinoDamageMultiplier", "StructureDamageMultiplier"})
+				{
+					const auto value = zone.find(key);
+					if (value == zone.end())
+						continue;
+					if (!value->is_number())
+						throw std::runtime_error(std::string(key) + " must be a number");
+					const auto multiplier = value->get<double>();
+					if (!std::isfinite(multiplier) || multiplier < 0 || multiplier > (std::numeric_limits<float>::max)())
+						throw std::runtime_error(std::string(key) + " must be a finite, nonnegative float");
+				}
+
+				const auto check_vector = [](const auto& section, const char* key)
+				{
+					const auto value = section.find(key);
+					if (value != section.end() && (!value->is_array() || value->size() < 3 ||
+						!std::all_of(value->begin(), value->end(), [](const auto& component) { return component.is_number(); })))
+						throw std::runtime_error(std::string(key) + " must have at least three numeric components");
+				};
+				for (const char* key : {"Position", "BubbleColor", "SuccessNotificationColor", "FailNotificationColor"})
+					check_vector(zone, key);
+				const auto teleport = zone.value("TeleportOnEnterZone", nlohmann::ordered_json::object());
+				if (!teleport.is_object())
+					throw std::runtime_error("TeleportOnEnterZone must be an object");
+				teleport.value("Enabled", false);
+				check_vector(teleport, "TeleportToDestination");
+			}
+		}
+	}
+
 	FString GetText(const std::string& str)
 	{
 		return FString(ArkApi::Tools::Utf8Decode(config.value("Messages", nlohmann::json::object()).value(str, "No message")).c_str());
@@ -25,13 +86,29 @@ namespace SafeZones
 		if (!file.is_open())
 			throw std::runtime_error("Can't open config.json");
 
-		file >> config;
+		auto candidate = nlohmann::ordered_json::parse(file);
+		ValidateZoneConfig(candidate);
+		config = std::move(candidate);
+	}
 
-		file.close();
+	void Clean()
+	{
+		Tools::Timer::Get().Stop();
+		Hooks::RemoveHooks();
+		if (commands_started)
+		{
+			Commands::Clean();
+			commands_started = false;
+		}
+		SafeZoneManager::Get().ClearZones();
+		loaded = false;
 	}
 
 	void Init()
 	{
+		if (loaded)
+			return;
+
 		Log::Get().Init("SafeZone");
 
 		srand(static_cast<unsigned>(time(nullptr)));
@@ -46,40 +123,38 @@ namespace SafeZones
 			return;
 		}
 
-		Hooks::InitHooks();
-		Commands::Init();
-
-		if (ArkApi::GetApiUtils().GetStatus() == ArkApi::ServerStatus::Ready)
+		try
 		{
-			SafeZones::Tools::Timer::Get().DelayExec(
-				[]()
+			Tools::Timer::Get().Start();
+			Hooks::InitHooks();
+			commands_started = true;
+			Commands::Init();
+
+			if (ArkApi::GetApiUtils().GetStatus() == ArkApi::ServerStatus::Ready)
+			{
+				Tools::Timer::Get().DelayExec([]
 				{
-					SafeZoneManager::Get().ClearAllTriggerSpheres();
-					SafeZoneManager::Get().ReadSafeZones();
-				},
-				1, false);
+					auto& manager = SafeZoneManager::Get();
+					manager.ClearAllTriggerSpheres();
+					manager.ReloadConfiguredZones();
+				}, 1);
+			}
+			loaded = true;
 		}
-	}
-
-	void Clean()
-	{
-		SafeZoneManager::Get().ClearAllTriggerSpheres();
-
-		Hooks::RemoveHooks();
-		Commands::Clean();
+		catch (...)
+		{
+			Clean();
+			throw;
+		}
 	}
 }
 
-BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserved)
+extern "C" __declspec(dllexport) void Plugin_Init()
 {
-	switch (ul_reason_for_call)
-	{
-	case DLL_PROCESS_ATTACH:
-		SafeZones::Init();
-		break;
-	case DLL_PROCESS_DETACH:
-		SafeZones::Clean();
-		break;
-	}
-	return TRUE;
+	SafeZones::Init();
+}
+
+extern "C" __declspec(dllexport) void Plugin_Unload()
+{
+	SafeZones::Clean();
 }

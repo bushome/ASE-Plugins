@@ -16,7 +16,8 @@
 	},
 	"Teleport": {
 		"Test1": [176004, -260825, -13117],
-		"Test2": [534, 754, 123]
+		"Test2": [534, 754, 123],
+		"TestPool": [[176004, -260825, -13117], [534, 754, 123]]
 	},
 	"Messages": {
 		"Sender": "ArkHomes",
@@ -48,6 +49,10 @@
 		"FailedRemoveHome": "Failed to remove home",
 		"CantRideDino": "You can't teleport while riding a dino",
 		"HomeInterrupt": "Teleport was interrupted",
-		"CantTpNearEnemy": "You are too close to enemy buildings"
+		"CantTpNearEnemy": "You are too close to enemy buildings",
+		"HomesUnavailable": "Your saved homes are currently unavailable.",
+		"InvalidHomeLocation": "This home has invalid coordinates.",
+		"TeleportUnavailable": "Teleporting is temporarily unavailable.",
+		"ShopUnavailable": "ArkShop points are currently unavailable."
 	}
 }

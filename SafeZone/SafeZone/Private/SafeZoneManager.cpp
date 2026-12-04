@@ -14,8 +14,12 @@ namespace SafeZones
 
 	void SafeZoneManager::ReadSafeZones()
 	{
+		auto* game_mode = ArkApi::GetApiUtils().GetShooterGameMode();
+		if (!game_mode || !ArkApi::GetApiUtils().GetWorld())
+			return;
+
 		FString map_name;
-		ArkApi::GetApiUtils().GetShooterGameMode()->GetMapName(&map_name);
+		game_mode->GetMapName(&map_name);
 
 		const auto& safe_zones = config.value("SafeZones", nlohmann::json::array());
 		for (const auto& safe_zone : safe_zones)
@@ -28,10 +32,12 @@ namespace SafeZones
 			}
 
 			auto config_position = safe_zone.value("Position", std::vector<float>{0, 0, 0});
-			auto config_success_color = safe_zone.value("SuccessNotificationColor", std::vector<float>{0, 0, 0});
-			auto config_fail_color = safe_zone.value("FailNotificationColor", std::vector<float>{0, 0, 0});
+			auto config_success_color = safe_zone.value("SuccessNotificationColor", std::vector<float>{0, 0, 0, 1});
+			auto config_fail_color = safe_zone.value("FailNotificationColor", std::vector<float>{0, 0, 0, 1});
 
 			FString name = FString(ArkApi::Tools::Utf8Decode(safe_zone.value("Name", "")));
+			if (FindZoneByName(name))
+				continue;
 
 			FVector position{config_position[0], config_position[1], config_position[2]};
 			int radius = safe_zone.value("Radius", 0);
@@ -59,9 +65,9 @@ namespace SafeZones
 			std::vector<float> teleport_destination = safe_zone.value("TeleportOnEnterZone", nlohmann::json::object()).value("TeleportToDestination", std::vector<float>{ 0.f, 0.f, 0.f });
 
 			FLinearColor success_color{
-				config_success_color[0], config_success_color[1], config_success_color[2], config_success_color[3]
+				config_success_color[0], config_success_color[1], config_success_color[2], config_success_color.size() > 3 ? config_success_color[3] : 1.0f
 			};
-			FLinearColor fail_color{config_fail_color[0], config_fail_color[1], config_fail_color[2], config_fail_color[3]};
+			FLinearColor fail_color{config_fail_color[0], config_fail_color[1], config_fail_color[2], config_fail_color.size() > 3 ? config_fail_color[3] : 1.0f};
 
 			std::vector<FString> messages;
 			for (const auto& msg : safe_zone.value("Messages", nlohmann::json::array()))
@@ -69,15 +75,24 @@ namespace SafeZones
 				messages.emplace_back(FString(ArkApi::Tools::Utf8Decode(msg)));
 			}
 
-			// Add zone name to the default zones list
-			default_safezones_.Add(name);
+			if (messages.size() < 5)
+				messages.resize(5);
 
-			CreateSafeZone(std::make_shared<SafeZone>(name, position, radius, prevent_pvp, prevent_structure_damage,
+			auto zone = std::make_shared<SafeZone>(name, position, radius, prevent_pvp, prevent_structure_damage,
 			                                          prevent_building, kill_wild_dinos, prevent_leaving, prevent_entering,
 			                                          enable_events, screen_notifications, chat_notifications, success_color,
 			                                          fail_color, messages, cryopod_dinos, show_bubble, bubble_colors,
 													  enable_teleport, teleport_destination, only_kill_aggressive,
-													  prevent_friendly_fire, prevent_wild_damage));
+													  prevent_friendly_fire, prevent_wild_damage);
+			if (!CreateSafeZone(zone))
+				continue;
+
+			default_safezones_.Add(name);
+			const DamageMultipliers multipliers{
+				safe_zone.value("PlayerDamageMultiplier", 1.0f), safe_zone.value("DinoDamageMultiplier", 1.0f),
+				safe_zone.value("StructureDamageMultiplier", 1.0f)};
+			if (multipliers.player != 1.0f || multipliers.dino != 1.0f || multipliers.structure != 1.0f)
+				damage_multipliers_.emplace(zone.get(), multipliers);
 		}
 	}
 
@@ -100,9 +115,56 @@ namespace SafeZones
 
 
 		all_safezones_.RemoveSingle(find_zone);
-		default_safezones_.RemoveSingle(name);
-
+		default_safezones_.RemoveSingle(find_zone->name);
+		damage_multipliers_.erase(find_zone.get());
+		auto bubble = bubbles_.extract(find_zone.get());
+		if (auto* sphere = find_zone->trigger_sphere.Get())
+			sphere->Destroy(false, false);
+		if (!bubble.empty())
+		{
+			if (auto* actor = bubble.mapped().Get())
+				actor->Destroy(false, false);
+		}
 		return true;
+	}
+
+	void SafeZoneManager::ReloadConfiguredZones()
+	{
+		const auto old_names = default_safezones_;
+		for (const auto& name : old_names)
+			RemoveSafeZone(name);
+		ReadSafeZones();
+	}
+
+	void SafeZoneManager::ClearZones()
+	{
+		while (all_safezones_.Num() > 0)
+			RemoveSafeZone(all_safezones_.Last()->name);
+	}
+
+	void SafeZoneManager::TrackBubble(const SafeZone* zone, AActor* bubble)
+	{
+		bubbles_.insert_or_assign(zone, GetWeakReference(bubble));
+	}
+
+	float SafeZoneManager::GetDamageMultiplier(AActor* actor, bool structure) const
+	{
+		if (!actor || damage_multipliers_.empty() || actor->ActorHasTag(SZ_IGNORE_TAG))
+			return 1.0f;
+
+		for (const auto& zone : all_safezones_)
+		{
+			if (!zone->IsOverlappingActor(actor))
+				continue;
+
+			const auto multiplier = damage_multipliers_.find(zone.get());
+			if (multiplier == damage_multipliers_.end())
+				break;
+			if (structure)
+				return multiplier->second.structure;
+			return actor->IsA(AShooterCharacter::GetPrivateStaticClass()) ? multiplier->second.player : multiplier->second.dino;
+		}
+		return 1.0f;
 	}
 
 	ATriggerSphere* SafeZoneManager::SpawnSphere(FVector& location, int radius)
@@ -298,10 +360,14 @@ namespace SafeZones
 
 	void SafeZoneManager::ClearAllTriggerSpheres()
 	{
-		TArray<AActor*> out;
-		UGameplayStatics::GetAllActorsOfClass(ArkApi::GetApiUtils().GetWorld(), AActor::GetPrivateStaticClass(), &out);
+		auto* world = ArkApi::GetApiUtils().GetWorld();
+		if (!world)
+			return;
 
+		TArray<AActor*> out;
 		UClass* sphere_class = ATriggerSphere::GetClass();
+		if (sphere_class)
+			UGameplayStatics::GetAllActorsOfClass(world, sphere_class, &out);
 		for (AActor* actor : out)
 		{
 			if (actor
@@ -318,7 +384,9 @@ namespace SafeZones
 
 		static UClass* bubble_class = UVictoryCore::BPLoadClass(&path);
 
-		UGameplayStatics::GetAllActorsOfClass(ArkApi::GetApiUtils().GetWorld(), bubble_class, &out);
+		if (!bubble_class)
+			return;
+		UGameplayStatics::GetAllActorsOfClass(world, bubble_class, &out);
 
 		for (AActor* actor : out)
 		{
@@ -353,7 +421,8 @@ namespace SafeZones
 
 	bool SafeZoneManager::ShouldDoTribeWarCheck()
 	{
-		return ArkApi::GetApiUtils().GetShooterGameMode()->bServerPVEField();
+		auto* game_mode = ArkApi::GetApiUtils().GetShooterGameMode();
+		return game_mode && game_mode->bServerPVEField();
 	}
 
 	bool SafeZoneManager::CheckIfTribesAreInTribeWar(const int Id1, const int Id2)
@@ -369,11 +438,6 @@ namespace SafeZones
 	TArray<std::shared_ptr<SafeZone>>& SafeZoneManager::GetAllSafeZones()
 	{
 		return all_safezones_;
-	}
-
-	TArray<FString>& SafeZoneManager::GetDefaultSafeZones()
-	{
-		return default_safezones_;
 	}
 
 	// Free function

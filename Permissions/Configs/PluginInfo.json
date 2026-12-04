@@ -2,5 +2,6 @@
   "FullName":"Permissions",
   "Description":"(2.1) Manage permissions groups",
   "Version":2.1,
-  "MinApiVersion":3.55
+  "MinApiVersion":3.55,
+  "PreventUnloading":true
 }

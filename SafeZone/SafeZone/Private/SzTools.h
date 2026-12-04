@@ -1,64 +1,65 @@
 #pragma once
 
 #include "windows.h"
-#include "Timer.h"
+#include <atomic>
+#include <chrono>
+#include <list>
+#include <mutex>
 
 namespace SafeZones::Tools
 {
 	class Timer
 	{
 	public:
-		Timer()
+		void Start()
 		{
-			ArkApi::GetCommands().AddOnTimerCallback("SZ.HelperTimer.Update", std::bind(&Timer::Update, this));
+			if (running_.exchange(true))
+				return;
+			ArkApi::GetCommands().AddOnTimerCallback("SZ.HelperTimer.Update", [this] { Update(); });
 		}
 
-		~Timer()
+		void Stop()
 		{
+			if (!running_.exchange(false))
+				return;
 			ArkApi::GetCommands().RemoveOnTimerCallback("SZ.HelperTimer.Update");
+			std::lock_guard<std::mutex> lock(mutex_);
+			tasks_.clear();
 		}
 
-		template <class callable, class... arguments>
-		void DelayExec(callable&& f, int after, bool async, arguments&&... args)
+		template <class Callable, class... Arguments>
+		void DelayExec(Callable&& callback, int seconds, Arguments&&... args)
 		{
-			if (!async)
-			{
-				tasks_.push_back(std::make_shared<Task>(std::bind(f, std::forward<arguments>(args)...), after));
-			}
-			else
-			{
-				auto func = std::bind(f, std::forward<arguments>(args)...);
-				std::thread([&func, after]()
-					{
-						std::this_thread::sleep_for(std::chrono::seconds(after));
-						func();
-					}
-				).detach();
-			}
+			std::lock_guard<std::mutex> lock(mutex_);
+			if (running_)
+				tasks_.emplace_back(std::bind(std::forward<Callable>(callback), std::forward<Arguments>(args)...), seconds);
 		}
 
 		void Update()
 		{
-			const time_t now = std::time(nullptr);
-			for (auto& func : tasks_)
+			const auto now = Clock::now();
+			std::list<Task> due;
 			{
-				if (func
-					&& func->execTime <= now
-					&& func->callback)
+				std::lock_guard<std::mutex> lock(mutex_);
+				for (auto it = tasks_.begin(); it != tasks_.end();)
 				{
-					func->callback();
+					auto task = it++;
+					if (task->execTime <= now)
+						due.splice(due.end(), tasks_, task);
+				}
+			}
 
-					try
-					{
-						auto it = std::find(tasks_.begin(), tasks_.end(), func);
-
-						if (it != tasks_.end())
-							tasks_.erase(it);
-					}
-					catch (std::exception& ex)
-					{
-						Log::GetLog()->error(ex.what());
-					}
+			for (const Task& task : due)
+			{
+				if (!running_)
+					break;
+				try
+				{
+					task.callback();
+				}
+				catch (const std::exception& error)
+				{
+					Log::GetLog()->error("SafeZone delayed task failed: {}", error.what());
 				}
 			}
 		}
@@ -70,19 +71,21 @@ namespace SafeZones::Tools
 		}
 
 	private:
+		using Clock = std::chrono::steady_clock;
+
 		struct Task
 		{
 			Task(std::function<void()> cbk, int after)
-				: callback(std::move(cbk))
-			{
-				execTime = std::time(nullptr) + after;
-			}
+				: callback(std::move(cbk)), execTime(Clock::now() + std::chrono::seconds(after))
+			{}
 
 			std::function<void()> callback;
-			time_t execTime;
+			Clock::time_point execTime;
 		};
 
-		std::vector<std::shared_ptr<Task>> tasks_;
+		std::atomic<bool> running_{false};
+		std::mutex mutex_;
+		std::list<Task> tasks_;
 	};
 
 	inline int GetRandomNumber(int min, int max)
@@ -145,7 +148,7 @@ namespace SafeZones::Tools
 		{
 			FString cryo = FString(config.value("CryoItemPath", "Blueprint'/Game/Extinction/CoreBlueprints/Weapons/PrimalItem_WeaponEmptyCryopod.PrimalItem_WeaponEmptyCryopod'"));
 			UClass* Class = UVictoryCore::BPLoadClass(&cryo);
-			UPrimalItem* item = UPrimalItem::AddNewItem(Class, nullptr, false, false, 0, false, 0, false, 0, false, nullptr, 0);
+			UPrimalItem* item = UPrimalItem::AddNewItem(Class, nullptr, false, false, 0, false, 0, false, 0, false, nullptr, 0, false, false);
 			if (item)
 			{
 				UPrimalItem* saddle = nullptr;
@@ -153,7 +156,7 @@ namespace SafeZones::Tools
 				{
 					FString fblueprint(saddleblueprint.c_str());
 					UClass* Class = UVictoryCore::BPLoadClass(&fblueprint);
-					saddle = UPrimalItem::AddNewItem(Class, nullptr, false, false, 0, false, 0, false, 0, false, nullptr, 0);
+					saddle = UPrimalItem::AddNewItem(Class, nullptr, false, false, 0, false, 0, false, 0, false, nullptr, 0, false, false);
 				}
 
 				FCustomItemData customItemData = GetDinoCustomItemData(dino, saddle);

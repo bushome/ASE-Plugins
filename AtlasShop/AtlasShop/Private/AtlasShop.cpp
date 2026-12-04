@@ -263,16 +263,12 @@ void Unload()
 	AtlasShop::StoreSell::Unload();
 }
 
-BOOL APIENTRY DllMain(HMODULE /*hModule*/, DWORD ul_reason_for_call, LPVOID /*lpReserved*/)
+extern "C" __declspec(dllexport) void Plugin_Init()
 {
-	switch (ul_reason_for_call)
-	{
-	case DLL_PROCESS_ATTACH:
-		Load();
-		break;
-	case DLL_PROCESS_DETACH:
-		Unload();
-		break;
-	}
-	return TRUE;
+	Load();
+}
+
+extern "C" __declspec(dllexport) void Plugin_Unload()
+{
+	Unload();
 }

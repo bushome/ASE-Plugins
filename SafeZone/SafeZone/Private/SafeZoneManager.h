@@ -30,11 +30,14 @@ namespace SafeZones
 		bool CheckActorAction(AActor* actor, int type, AActor* CausedByActor = nullptr) override;
 
 		void ReadSafeZones();
+		void ReloadConfiguredZones();
+		void ClearZones();
+		float GetDamageMultiplier(AActor* actor, bool structure) const;
+		void TrackBubble(const SafeZone* zone, AActor* bubble);
 
 		std::shared_ptr<SafeZone> FindZoneByName(const FString& name) override;
 
 		TArray<std::shared_ptr<SafeZone>>& GetAllSafeZones();
-		TArray<FString>& GetDefaultSafeZones();
 
 		ATriggerSphere* SpawnSphere(FVector& location, int radius);
 
@@ -53,6 +56,15 @@ namespace SafeZones
 		~SafeZoneManager() = default;
 
 		TArray<std::shared_ptr<SafeZone>> all_safezones_;
+		struct DamageMultipliers
+		{
+			float player;
+			float dino;
+			float structure;
+		};
+
+		std::unordered_map<const SafeZone*, DamageMultipliers> damage_multipliers_;
+		std::unordered_map<const SafeZone*, TWeakObjectPtr<AActor>> bubbles_;
 
 		/**
 		 * \brief List of safe zone names created from the default config file, it's needed for reloading

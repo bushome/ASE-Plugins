@@ -3,4 +3,5 @@
 namespace Permissions::Hooks
 {
 	void Init();
+	void Unload();
 }

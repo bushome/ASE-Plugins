@@ -1,639 +1,370 @@
 #include "HomeSystem.h"
+
 #include "Helper.h"
 
-#include <ArkPermissions.h>
-#include <Points.h>
-
-namespace HomeSystem
+namespace
 {
-	DECLARE_HOOK(AShooterCharacter_Die, bool, AShooterCharacter*, float, FDamageEvent*, AController*, AActor*);
-	DECLARE_HOOK(APrimalCharacter_TakeDamage, float, APrimalCharacter*, float, FDamageEvent*, AController*, AActor*);
+	constexpr auto DamageHook = "APrimalCharacter.TakeDamage";
+	// The EnemyFix release treats IDs at or below this value as non-player teams.
+	constexpr int NonPlayerTeamMax = 50000;
+	DECLARE_HOOK(APrimalCharacter_TakeDamage, float, APrimalCharacter*, float, const FDamageEvent&, AController*, AActor*);
 
-	std::vector<uint64> teleporting_players;
+	std::vector<FString> registered_commands;
 
-	nlohmann::basic_json<> GetPlayerHomesConfig(uint64 steam_id)
+	struct SavedHomes
 	{
-		auto& db = ArkHome::GetDB();
+		int64 row_id = 0;
+		int64 add_cooldown = 0;
+		int64 teleport_cooldown = 0;
+		std::string original;
+		nlohmann::json homes = nlohmann::json::object();
+	};
 
-		std::string homes_config = "{}";
-
+	std::optional<SavedHomes> ReadHomes(uint64 steam_id)
+	{
 		try
 		{
-			SQLite::Statement query(db, "SELECT Homes FROM Players WHERE SteamId = ?;");
+			SQLite::Statement query(ArkHome::GetDB(),
+				"SELECT Id, Homes, AddHomeCooldown, TpHomeCooldown FROM Players WHERE SteamId = ? ORDER BY Id LIMIT 1;");
 			query.bind(1, static_cast<int64>(steam_id));
-			query.executeStep();
-
-			homes_config = query.getColumn(0).getString();
+			SavedHomes record;
+			if (query.executeStep())
+			{
+				record.row_id = query.getColumn(0).getInt64();
+				record.original = query.getColumn(1).getString();
+				record.homes = nlohmann::json::parse(record.original);
+				record.add_cooldown = query.getColumn(2).getInt64();
+				record.teleport_cooldown = query.getColumn(3).getInt64();
+				if (!record.homes.is_object())
+					throw std::runtime_error("Saved homes must be a JSON object");
+			}
+			return record;
 		}
-		catch (const std::exception& exception)
+		catch (const std::exception& error)
 		{
-			Log::GetLog()->error("({} {}) Unexpected DB error {}", __FILE__, __FUNCTION__, exception.what());
+			Log::GetLog()->error("ArkHomes could not read homes for {}: {}", steam_id, error.what());
+			return std::nullopt;
 		}
-
-		return nlohmann::json::parse(homes_config);
 	}
 
-	bool SaveConfig(const std::string& dump, uint64 steam_id)
+	bool SaveHomes(uint64 steam_id, const SavedHomes& record, int64 add_cooldown)
 	{
-		auto& db = ArkHome::GetDB();
-
 		try
 		{
-			SQLite::Statement query(db, "UPDATE Players SET Homes = ? WHERE SteamId = ?;");
-			query.bind(1, dump);
-			query.bind(2, static_cast<int64>(steam_id));
-			query.exec();
+			const auto homes = record.homes.dump();
+			auto& db = ArkHome::GetDB();
+			if (record.row_id == 0)
+			{
+				SQLite::Statement insert(db, "INSERT INTO Players (SteamId, Homes, AddHomeCooldown) "
+					"SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM Players WHERE SteamId = ?);");
+				insert.bind(1, static_cast<int64>(steam_id));
+				insert.bind(2, homes);
+				insert.bind(3, add_cooldown);
+				insert.bind(4, static_cast<int64>(steam_id));
+				return insert.exec() == 1;
+			}
+
+			SQLite::Statement update(db, "UPDATE Players SET Homes = ?, AddHomeCooldown = ? "
+				"WHERE Id = ? AND SteamId = ? AND Homes = ? AND COALESCE(AddHomeCooldown, 0) = ?;");
+			update.bind(1, homes);
+			update.bind(2, add_cooldown);
+			update.bind(3, record.row_id);
+			update.bind(4, static_cast<int64>(steam_id));
+			update.bind(5, record.original);
+			update.bind(6, record.add_cooldown);
+			return update.exec() == 1;
 		}
-		catch (const std::exception& exception)
+		catch (const std::exception& error)
 		{
-			Log::GetLog()->error("({} {}) Unexpected DB error {}", __FILE__, __FUNCTION__, exception.what());
+			Log::GetLog()->error("ArkHomes could not save homes for {}: {}", steam_id, error.what());
 			return false;
 		}
-
-		return true;
 	}
 
-	void AddPlayer(uint64 steam_id)
+	void SetHomeCooldown(uint64 steam_id, int64 cooldown)
 	{
-		auto& db = ArkHome::GetDB();
-
 		try
 		{
-			SQLite::Statement query(db, "INSERT INTO Players (SteamId) VALUES (?);");
-			query.bind(1, static_cast<int64>(steam_id));
-			query.exec();
-		}
-		catch (const std::exception& exception)
-		{
-			Log::GetLog()->error("({} {}) Unexpected DB error {}", __FILE__, __FUNCTION__, exception.what());
-		}
-	}
-
-	void SetTpHomeCooldown(uint64 steam_id, int64 cooldown)
-	{
-		auto& db = ArkHome::GetDB();
-
-		try
-		{
-			SQLite::Statement query(db, "UPDATE Players SET TpHomeCooldown = ? WHERE SteamId = ?;");
+			SQLite::Statement query(ArkHome::GetDB(), "UPDATE Players SET TpHomeCooldown = ? WHERE Id = "
+				"(SELECT Id FROM Players WHERE SteamId = ? ORDER BY Id LIMIT 1);");
 			query.bind(1, cooldown);
 			query.bind(2, static_cast<int64>(steam_id));
 			query.exec();
 		}
-		catch (const std::exception& exception)
+		catch (const std::exception& error)
 		{
-			Log::GetLog()->error("({} {}) Unexpected DB error {}", __FILE__, __FUNCTION__, exception.what());
+			Log::GetLog()->error("ArkHomes could not save home cooldown for {}: {}", steam_id, error.what());
 		}
 	}
 
-	void SetAddHomeCooldown(uint64 steam_id, int64 cooldown)
+	void NearbyStructures(const FVector& position, int radius, TArray<AActor*>& structures)
 	{
-		auto& db = ArkHome::GetDB();
+		auto* world = ArkApi::GetApiUtils().GetWorld();
+		if (!world || radius <= 0)
+			return;
 
-		try
-		{
-			SQLite::Statement query(db, "UPDATE Players SET AddHomeCooldown = ? WHERE SteamId = ?;");
-			query.bind(1, cooldown);
-			query.bind(2, static_cast<int64>(steam_id));
-			query.exec();
-		}
-		catch (const std::exception& exception)
-		{
-			Log::GetLog()->error("({} {}) Unexpected DB error {}", __FILE__, __FUNCTION__, exception.what());
-		}
-	}
-
-	int64 GetTpHomeCooldown(uint64 steam_id)
-	{
-		auto& db = ArkHome::GetDB();
-
-		int64 cooldown = 0;
-
-		try
-		{
-			SQLite::Statement query(db, "SELECT TpHomeCooldown FROM Players WHERE SteamId = ?;");
-			query.bind(1, static_cast<int64>(steam_id));
-			query.executeStep();
-
-			cooldown = query.getColumn(0).getInt64();
-		}
-		catch (const std::exception& exception)
-		{
-			Log::GetLog()->error("({} {}) Unexpected DB error {}", __FILE__, __FUNCTION__, exception.what());
-		}
-
-		return cooldown;
-	}
-
-	int64 GetAddHomeCooldown(uint64 steam_id)
-	{
-		auto& db = ArkHome::GetDB();
-
-		int64 cooldown = 0;
-
-		try
-		{
-			SQLite::Statement query(db, "SELECT AddHomeCooldown FROM Players WHERE SteamId = ?;");
-			query.bind(1, static_cast<int64>(steam_id));
-			query.executeStep();
-
-			cooldown = query.getColumn(0).getInt64();
-		}
-		catch (const std::exception& exception)
-		{
-			Log::GetLog()->error("({} {}) Unexpected DB error {}", __FILE__, __FUNCTION__, exception.what());
-		}
-
-		return cooldown;
-	}
-
-	int GetNearbyStructuresCount(AShooterPlayerController* player_controller, int radius)
-	{
-		UWorld* world = ArkApi::GetApiUtils().GetWorld();
-
-		TArray<AActor*> new_actors;
-
-		TArray<AActor*> actors_ignore;
+		TArray<AActor*> ignored;
 		TArray<TEnumAsByte<enum EObjectTypeQuery>> types;
+		UKismetSystemLibrary::SphereOverlapActors_NEW(world, position, static_cast<float>(radius), &types,
+			APrimalStructure::GetPrivateStaticClass(), &ignored, &structures);
+	}
 
-		UKismetSystemLibrary::SphereOverlapActors_NEW(world, ArkApi::IApiUtils::GetPosition(player_controller),
-		                                              static_cast<float>(radius), &types,
-		                                              APrimalStructure::GetPrivateStaticClass(), &actors_ignore,
-		                                              &new_actors);
-
-		int count = 0;
-
-		for (const auto& actor : new_actors)
+	bool EnemyNear(const FVector& position, int team, int radius)
+	{
+		TArray<AActor*> structures;
+		NearbyStructures(position, radius, structures);
+		for (auto* structure : structures)
 		{
-			APrimalStructure* structure = static_cast<APrimalStructure*>(actor);
-
-			if (structure->TargetingTeamField() == player_controller->TargetingTeamField())
-				++count;
+			if (structure)
+			{
+				const int owner = structure->TargetingTeamField();
+				if (owner > NonPlayerTeamMax && owner != team)
+					return true;
+			}
 		}
+		return false;
+	}
 
+	int CountFriendlyStructures(AShooterPlayerController* player, int radius, int required)
+	{
+		TArray<AActor*> structures;
+		NearbyStructures(ArkApi::IApiUtils::GetPosition(player), radius, structures);
+		const auto team = player->TargetingTeamField();
+		int count = 0;
+		for (auto* structure : structures)
+		{
+			if (structure && structure->TargetingTeamField() == team && ++count == required)
+				break;
+		}
 		return count;
 	}
 
-	bool IsEnemyStructureNear(AShooterPlayerController* player_controller, int radius)
+	std::string CommandName(FString* message)
 	{
-		UWorld* world = ArkApi::GetApiUtils().GetWorld();
-
-		TArray<AActor*> new_actors;
-
-		TArray<AActor*> actors_ignore;
-		TArray<TEnumAsByte<enum EObjectTypeQuery>> types;
-
-		UKismetSystemLibrary::SphereOverlapActors_NEW(world, ArkApi::IApiUtils::GetPosition(player_controller),
-		                                              static_cast<float>(radius), &types,
-		                                              APrimalStructure::GetPrivateStaticClass(), &actors_ignore,
-		                                              &new_actors);
-
-		for (const auto& actor : new_actors)
-		{
-			APrimalStructure* structure = static_cast<APrimalStructure*>(actor);
-
-			if (structure->TargetingTeamField() != 0 && structure->TargetingTeamField() != player_controller->TargetingTeamField())
-				return true;
-		}
-
-		return false;
+		TArray<FString> arguments;
+		if (message)
+			message->ParseIntoArray(arguments, L" ", true);
+		return arguments.IsValidIndex(1) ? arguments[1].ToString() : std::string{};
 	}
 
-	bool IsEnemyStructureNear(const FVector& pos, int team_id, int radius)
+	void AddHome(AShooterPlayerController* player, FString* message, EChatSendMode::Type)
 	{
-		UWorld* world = ArkApi::GetApiUtils().GetWorld();
-
-		TArray<AActor*> new_actors;
-
-		TArray<AActor*> actors_ignore;
-		TArray<TEnumAsByte<enum EObjectTypeQuery>> types;
-
-		UKismetSystemLibrary::SphereOverlapActors_NEW(world, pos, static_cast<float>(radius), &types,
-		                                              APrimalStructure::GetPrivateStaticClass(), &actors_ignore,
-		                                              &new_actors);
-
-		for (const auto& actor : new_actors)
-		{
-			APrimalStructure* structure = static_cast<APrimalStructure*>(actor);
-
-			if (structure->TargetingTeamField() != 0 && structure->TargetingTeamField() != team_id)
-				return true;
-		}
-
-		return false;
-	}
-
-	void AddHome(AShooterPlayerController* player_controller, FString* message, EChatSendMode::Type)
-	{
-		if (ArkApi::IApiUtils::IsPlayerDead(player_controller))
+		if (ArkApi::IApiUtils::IsPlayerDead(player))
 			return;
 
-		TArray<FString> parsed;
-		message->ParseIntoArray(parsed, L" ", true);
+		const auto name = CommandName(message);
+		if (name.empty())
+			return ArkHome::Send(player, "AddHomeUsage");
 
-		if (parsed.IsValidIndex(1))
+		const auto steam_id = ArkApi::IApiUtils::GetSteamIdFromController(player);
+		if (!steam_id || !Helper::HasHomePermission(steam_id))
+			return ArkHome::Send(player, "NoPermissions");
+
+		auto record = ReadHomes(steam_id);
+		if (!record)
+			return ArkHome::Send(player, "FailedAddHome");
+		if (record->homes.find(name) != record->homes.end())
+			return ArkHome::Send(player, "HomeNameExists");
+
+		const auto config = ArkHome::Settings();
+		const auto& general = config->at("General");
+		const auto max_homes = general.value("MaxHomes", 2);
+		if (record->homes.size() >= static_cast<size_t>(max_homes))
 		{
-			std::string name = parsed[1].ToString();
-
-			const uint64 steam_id = ArkApi::IApiUtils::GetSteamIdFromController(player_controller);
-			if (!Helper::IsPlayerExists(steam_id))
-				AddPlayer(steam_id);
-
-			const bool use_permission = ArkHome::config["General"].value("UsePermissions", false);
-			if (ArkApi::Tools::IsPluginLoaded("Permissions")) {
-				if (use_permission && !Permissions::IsPlayerHasPermission(steam_id, "ArkHomes.Teleport"))
-				{
-					ArkApi::GetApiUtils().SendChatMessage(player_controller, ArkHome::GetText("Sender"),
-						*ArkHome::GetText("NoPermissions"));
-					return;
-				}
-			}
-
-			auto player_home_json = GetPlayerHomesConfig(steam_id);
-
-			const auto home_json_iter = player_home_json.find(name);
-			if (home_json_iter != player_home_json.end())
-			{
-				ArkApi::GetApiUtils().SendChatMessage(player_controller, ArkHome::GetText("Sender"),
-				                                      *ArkHome::GetText("HomeNameExists"));
-				return;
-			}
-
-			const auto homes_count = player_home_json.size();
-			const int max_homes = ArkHome::config["General"].value("MaxHomes", 2);
-			if (homes_count >= max_homes)
-			{
-				ArkApi::GetApiUtils().SendChatMessage(player_controller, ArkHome::GetText("Sender"),
-				                                      *ArkHome::GetText("NoMoreHomes"), max_homes);
-				return;
-			}
-
-			const auto cooldown = std::chrono::system_clock::from_time_t(GetAddHomeCooldown(steam_id));
-			if (std::chrono::system_clock::now() < cooldown)
-			{
-				auto time_left = std::chrono::duration_cast<std::chrono::seconds>(
-					cooldown - std::chrono::system_clock::now()).count();
-
-				ArkApi::GetApiUtils().SendChatMessage(player_controller, ArkHome::GetText("Sender"),
-				                                      *ArkHome::GetText("HomeCooldown"), time_left);
-				return;
-			}
-
-			const int min_structures = ArkHome::config["General"].value("MinStructures", 3);
-			const int radius = ArkHome::config["General"].value("Radius", 5000);
-
-			if (const int count = GetNearbyStructuresCount(player_controller, radius);
-				count < min_structures)
-			{
-				ArkApi::GetApiUtils().SendChatMessage(player_controller, ArkHome::GetText("Sender"),
-				                                      *ArkHome::GetText("NotEnoughStructures"), count, min_structures);
-				return;
-			}
-
-			FVector pos = ArkApi::IApiUtils::GetPosition(player_controller);
-
-			player_home_json[name] = {pos.X, pos.Y, pos.Z};
-
-			std::string dump;
-
-			try
-			{
-				dump = player_home_json.dump();
-			}
-			catch (const std::exception& exception)
-			{
-				ArkApi::GetApiUtils().SendChatMessage(player_controller, ArkHome::GetText("Sender"), "Unexpected error");
-				Log::GetLog()->error("({} {}) Unexpected error {}", __FILE__, __FUNCTION__, exception.what());
-				return;
-			}
-
-			if (SaveConfig(dump, steam_id))
-			{
-				const int add_cooldown = ArkHome::config["General"].value("AddHomeCooldown", 1);
-				const auto new_cooldown = std::chrono::system_clock::to_time_t(
-					std::chrono::system_clock::now() + std::chrono::minutes(add_cooldown));
-
-				SetAddHomeCooldown(steam_id, new_cooldown);
-
-				ArkApi::GetApiUtils().SendChatMessage(player_controller, ArkHome::GetText("Sender"),
-				                                      *ArkHome::GetText("AddedHome"));
-			}
-			else
-			{
-				ArkApi::GetApiUtils().SendChatMessage(player_controller, ArkHome::GetText("Sender"),
-				                                      *ArkHome::GetText("FailedAddHome"));
-			}
+			ArkApi::GetApiUtils().SendChatMessage(player, ArkHome::GetText("Sender"), *ArkHome::GetText("NoMoreHomes"), max_homes);
+			return;
 		}
-		else
-		{
-			ArkApi::GetApiUtils().SendChatMessage(player_controller, ArkHome::GetText("Sender"),
-			                                      *ArkHome::GetText("AddHomeUsage"));
-		}
-	}
-
-	void RemoveHome(AShooterPlayerController* player_controller, FString* message, EChatSendMode::Type)
-	{
-		if (ArkApi::IApiUtils::IsPlayerDead(player_controller))
+		if (!ArkHome::CheckCooldown(player, record->add_cooldown))
 			return;
 
-		TArray<FString> parsed;
-		message->ParseIntoArray(parsed, L" ", true);
-
-		if (parsed.IsValidIndex(1))
+		const auto required = general.value("MinStructures", 3);
+		if (required > 0)
 		{
-			std::string name = parsed[1].ToString();
-
-			const uint64 steam_id = ArkApi::IApiUtils::GetSteamIdFromController(player_controller);
-			if (!Helper::IsPlayerExists(steam_id))
-				AddPlayer(steam_id);
-
-			auto player_home_json = GetPlayerHomesConfig(steam_id);
-
-			const auto home_json_iter = player_home_json.find(name);
-			if (home_json_iter == player_home_json.end())
+			const auto count = CountFriendlyStructures(player, general.value("Radius", 5000), required);
+			if (count < required)
 			{
-				ArkApi::GetApiUtils().SendChatMessage(player_controller, ArkHome::GetText("Sender"),
-				                                      *ArkHome::GetText("HomeNameNotExists"));
+				ArkApi::GetApiUtils().SendChatMessage(player, ArkHome::GetText("Sender"),
+					*ArkHome::GetText("NotEnoughStructures"), count, required);
 				return;
 			}
-
-			player_home_json.erase(home_json_iter);
-
-			if (SaveConfig(player_home_json.dump(), steam_id))
-			{
-				ArkApi::GetApiUtils().SendChatMessage(player_controller, ArkHome::GetText("Sender"),
-				                                      *ArkHome::GetText("RemovedHome"));
-			}
-			else
-			{
-				ArkApi::GetApiUtils().SendChatMessage(player_controller, ArkHome::GetText("Sender"),
-				                                      *ArkHome::GetText("FailedRemoveHome"));
-			}
 		}
-		else
-		{
-			ArkApi::GetApiUtils().SendChatMessage(player_controller, ArkHome::GetText("Sender"),
-			                                      *ArkHome::GetText("RemoveHomeUsage"));
-		}
+
+		const auto position = ArkApi::IApiUtils::GetPosition(player);
+		record->homes[name] = {position.X, position.Y, position.Z};
+		const bool saved = SaveHomes(steam_id, *record, ArkHome::CooldownAfter(general.value("AddHomeCooldown", 1)));
+		ArkHome::Send(player, saved ? "AddedHome" : "FailedAddHome");
 	}
 
-	void ListHomes(AShooterPlayerController* player_controller, FString* message, EChatSendMode::Type)
+	void RemoveHome(AShooterPlayerController* player, FString* message, EChatSendMode::Type)
 	{
-		if (ArkApi::IApiUtils::IsPlayerDead(player_controller))
+		if (ArkApi::IApiUtils::IsPlayerDead(player))
 			return;
 
-		const uint64 steam_id = ArkApi::IApiUtils::GetSteamIdFromController(player_controller);
-		if (!Helper::IsPlayerExists(steam_id))
-			AddPlayer(steam_id);
+		const auto name = CommandName(message);
+		if (name.empty())
+			return ArkHome::Send(player, "RemoveHomeUsage");
 
-		const bool use_permission = ArkHome::config["General"].value("UsePermissions", false);
-		if (ArkApi::Tools::IsPluginLoaded("Permissions")) {
-			if (use_permission && !Permissions::IsPlayerHasPermission(steam_id, "ArkHomes.Teleport"))
-			{
-				ArkApi::GetApiUtils().SendChatMessage(player_controller, ArkHome::GetText("Sender"),
-					*ArkHome::GetText("NoPermissions"));
-				return;
-			}
-		}
+		const auto steam_id = ArkApi::IApiUtils::GetSteamIdFromController(player);
+		auto record = steam_id ? ReadHomes(steam_id) : std::nullopt;
+		if (!record)
+			return ArkHome::Send(player, "FailedRemoveHome");
+		if (record->homes.erase(name) == 0)
+			return ArkHome::Send(player, "HomeNameNotExists");
 
-		FString store_str = "";
-
-		auto player_home_json = GetPlayerHomesConfig(steam_id);
-		for (auto iter = player_home_json.begin(); iter != player_home_json.end(); ++iter)
-		{
-			auto name = iter.key();
-
-			store_str += FString::Format("{} ", name);
-		}
-
-		if (store_str.IsEmpty()) {
-			ArkApi::GetApiUtils().SendChatMessage(player_controller, ArkHome::GetText("Sender"), *ArkHome::GetText("NoHomesSet"));
-		}
-		else {
-			ArkApi::GetApiUtils().SendChatMessage(player_controller, ArkHome::GetText("Sender"), *ArkHome::GetText("ListOfHomes"),  *store_str);
-		}
-
+		const bool saved = SaveHomes(steam_id, *record, record->add_cooldown);
+		ArkHome::Send(player, saved ? "RemovedHome" : "FailedRemoveHome");
 	}
 
-	void DoTp(AShooterPlayerController* player_controller, const FVector& pos)
+	void ListHomes(AShooterPlayerController* player, FString*, EChatSendMode::Type)
 	{
-		if (!player_controller || ArkApi::IApiUtils::IsPlayerDead(player_controller))
+		if (ArkApi::IApiUtils::IsPlayerDead(player))
 			return;
 
-		const uint64 steam_id = ArkApi::IApiUtils::GetSteamIdFromController(player_controller);
+		const auto steam_id = ArkApi::IApiUtils::GetSteamIdFromController(player);
+		if (!steam_id || !Helper::HasHomePermission(steam_id))
+			return ArkHome::Send(player, "NoPermissions");
 
-		const auto player_iter = find(teleporting_players.begin(), teleporting_players.end(), steam_id);
-		if (player_iter == teleporting_players.end())
+		const auto record = ReadHomes(steam_id);
+		if (!record)
+			return ArkHome::Send(player, "HomesUnavailable", "Your saved homes are currently unavailable.");
+		if (record->homes.empty())
+			return ArkHome::Send(player, "NoHomesSet");
+
+		std::string names;
+		for (auto home = record->homes.begin(); home != record->homes.end(); ++home)
+		{
+			if (!names.empty())
+				names += ", ";
+			names += home.key();
+		}
+		const auto list = ArkApi::Tools::Utf8Decode(names);
+		ArkApi::GetApiUtils().SendChatMessage(player, ArkHome::GetText("Sender"), *ArkHome::GetText("ListOfHomes"), list.c_str());
+	}
+
+	bool CanUseHomeDestination(AShooterPlayerController* player, const FVector& destination, const nlohmann::json& general)
+	{
+		if (!general.value("CanTpWithDino", true) && ArkApi::IApiUtils::IsRidingDino(player))
+		{
+			ArkHome::Send(player, "CantRideDino");
+			return false;
+		}
+
+		const int radius = general.value("EnemyStructureMinDistance", 10000);
+		if (HomeSystem::IsEnemyStructureNear(player, radius) || EnemyNear(destination, player->TargetingTeamField(), radius))
+		{
+			ArkHome::Send(player, "CantTpNearEnemy");
+			return false;
+		}
+		return true;
+	}
+
+	void CompleteHomeTeleport(AShooterPlayerController* player, uint64 steam_id, const FVector& destination, int price)
+	{
+		if (!player)
+			return;
+		if (!Helper::HasHomePermission(steam_id))
+			return ArkHome::Send(player, "NoPermissions");
+
+		const auto config = ArkHome::Settings();
+		const auto& general = config->at("General");
+		if (!CanUseHomeDestination(player, destination, general) || !Helper::CheckTeleportPoints(player, steam_id, price, true))
 			return;
 
-		teleporting_players.erase(remove(teleporting_players.begin(), teleporting_players.end(), *player_iter),
-		                          teleporting_players.end());
-
-		player_controller->SetPlayerPos(pos[0], pos[1], pos[2]);
-
-		Helper::DisableInput(player_controller, false);
-
-		const int tp_cooldown = ArkHome::config["General"].value("TpHomeCooldown", 1);
-		const auto cooldown = std::chrono::system_clock::to_time_t(
-			std::chrono::system_clock::now() + std::chrono::minutes(tp_cooldown));
-
-		SetTpHomeCooldown(steam_id, cooldown);
-
-		ArkApi::GetApiUtils().SendChatMessage(player_controller, ArkHome::GetText("Sender"),
-		                                      *ArkHome::GetText("HomeTeleported"));
-
-
-		const bool use_points = ArkHome::config["General"].value("UseArkShop", false);
-		const int cost_hometp = ArkHome::config["General"].value("CostPerHomeTeleport", 20);
-		if (ArkApi::Tools::IsPluginLoaded("ArkShop")) {
-			if (use_points) {
-				ArkShop::Points::SpendPoints(cost_hometp, steam_id);
-				ArkApi::GetApiUtils().SendChatMessage(player_controller, ArkHome::GetText("Sender"),
-					*ArkHome::GetText("ChargedPoints"), cost_hometp);
-			}
-		}
-
+		player->SetPlayerPos(destination.X, destination.Y, destination.Z);
+		SetHomeCooldown(steam_id, ArkHome::CooldownAfter(general.value("TpHomeCooldown", 1)));
+		ArkHome::Send(player, "HomeTeleported");
+		if (price > 0)
+			ArkApi::GetApiUtils().SendChatMessage(player, ArkHome::GetText("Sender"), *ArkHome::GetText("ChargedPoints"), price);
 	}
 
-	void TpHome(AShooterPlayerController* player_controller, FString* message, EChatSendMode::Type)
+	void TpHome(AShooterPlayerController* player, FString* message, EChatSendMode::Type)
 	{
-		if (ArkApi::IApiUtils::IsPlayerDead(player_controller))
+		if (ArkApi::IApiUtils::IsPlayerDead(player))
 			return;
 
-		TArray<FString> parsed;
-		message->ParseIntoArray(parsed, L" ", true);
+		const auto name = CommandName(message);
+		if (name.empty())
+			return ArkHome::Send(player, "HomeUsage");
+		const auto steam_id = ArkApi::IApiUtils::GetSteamIdFromController(player);
+		if (!steam_id || !Helper::HasHomePermission(steam_id))
+			return ArkHome::Send(player, "NoPermissions");
+		if (Helper::HasPendingTeleport(steam_id))
+			return;
 
-		if (parsed.IsValidIndex(1))
-		{
-			std::string name = parsed[1].ToString();
+		const auto record = ReadHomes(steam_id);
+		if (!record)
+			return ArkHome::Send(player, "HomesUnavailable", "Your saved homes are currently unavailable.");
 
-			const uint64 steam_id = ArkApi::IApiUtils::GetSteamIdFromController(player_controller);
-			if (!Helper::IsPlayerExists(steam_id))
-				AddPlayer(steam_id);
+		const auto home = record->homes.find(name);
+		if (home == record->homes.end())
+			return ArkHome::Send(player, "HomeNameNotExists");
+		const auto destination = ArkHome::ReadPosition(*home);
+		if (!destination)
+			return ArkHome::Send(player, "InvalidHomeLocation", "This home has invalid coordinates.");
+		if (!ArkHome::CheckCooldown(player, record->teleport_cooldown))
+			return;
 
-			const auto player_iter = find(teleporting_players.begin(), teleporting_players.end(), steam_id);
-			if (player_iter != teleporting_players.end())
-				return;
+		const auto config = ArkHome::Settings();
+		const auto& general = config->at("General");
+		const int price = general.value("UseArkShop", false) ? general.value("CostPerHomeTeleport", 20) : 0;
+		if (!CanUseHomeDestination(player, *destination, general) || !Helper::CheckTeleportPoints(player, steam_id, price, false))
+			return;
 
-			const bool use_permission = ArkHome::config["General"].value("UsePermissions", false);
-			if(ArkApi::Tools::IsPluginLoaded("Permissions")) {
-				if (use_permission && !Permissions::IsPlayerHasPermission(steam_id, "ArkHomes.Teleport"))
-				{
-					ArkApi::GetApiUtils().SendChatMessage(player_controller, ArkHome::GetText("Sender"),
-						*ArkHome::GetText("NoPermissions"));
-					return;
-				}
-			}
-
-			const bool use_points = ArkHome::config["General"].value("UseArkShop", false);
-			const int cost_hometp = ArkHome::config["General"].value("CostPerHomeTeleport", 20);
-			if (ArkApi::Tools::IsPluginLoaded("ArkShop")) {
-				const int player_points = ArkShop::Points::GetPoints(steam_id);
-				if (use_points && player_points < cost_hometp) {
-					ArkApi::GetApiUtils().SendChatMessage(player_controller, ArkHome::GetText("Sender"),
-						*ArkHome::GetText("NoEnoughPoints"), cost_hometp);
-					return;
-				}
-			}
-
-			const bool can_tp_with_dino = ArkHome::config["General"].value("CanTpWithDino", true);
-			if (!can_tp_with_dino && ArkApi::IApiUtils::IsRidingDino(player_controller))
-			{
-				ArkApi::GetApiUtils().SendChatMessage(player_controller, ArkHome::GetText("Sender"),
-				                                      *ArkHome::GetText("CantRideDino"));
-				return;
-			}
-
-			auto player_home_json = GetPlayerHomesConfig(steam_id);
-
-			const auto home_json_iter = player_home_json.find(name);
-			if (home_json_iter == player_home_json.end())
-			{
-				ArkApi::GetApiUtils().SendChatMessage(player_controller, ArkHome::GetText("Sender"),
-				                                      *ArkHome::GetText("HomeNameNotExists"));
-				return;
-			}
-
-			const auto cooldown = std::chrono::system_clock::from_time_t(GetTpHomeCooldown(steam_id));
-			if (std::chrono::system_clock::now() < cooldown)
-			{
-				auto time_left = std::chrono::duration_cast<std::chrono::seconds>(
-					cooldown - std::chrono::system_clock::now()).count();
-
-				ArkApi::GetApiUtils().SendChatMessage(player_controller, ArkHome::GetText("Sender"),
-				                                      *ArkHome::GetText("HomeCooldown"), time_left);
-				return;
-			}
-
-			const int enemy_min_distance = ArkHome::config["General"].value("EnemyStructureMinDistance", 10000);
-			if (IsEnemyStructureNear(player_controller, enemy_min_distance))
-			{
-				ArkApi::GetApiUtils().SendChatMessage(player_controller, ArkHome::GetText("Sender"),
-				                                      *ArkHome::GetText("CantTpNearEnemy"));
-				return;
-			}
-
-			auto pos = player_home_json[name];
-			FVector pos_vec = FVector(pos[0], pos[1], pos[2]);
-
-			if (IsEnemyStructureNear(pos_vec, player_controller->TargetingTeamField(), enemy_min_distance))
-			{
-				ArkApi::GetApiUtils().SendChatMessage(player_controller, ArkHome::GetText("Sender"),
-				                                      *ArkHome::GetText("CantTpNearEnemy"));
-				return;
-			}
-
-			const int delay = ArkHome::config["General"].value("HomeTpDelay", 20);
-
-			Helper::Timer(delay * 1000, true, steam_id, &DoTp, player_controller, pos_vec);
-
-			teleporting_players.push_back(steam_id);
-
-			Helper::DisableInput(player_controller, true);
-
-			ArkApi::GetApiUtils().SendChatMessage(player_controller, ArkHome::GetText("Sender"), *ArkHome::GetText("HomeTeleportStart"), delay);
-			//ArkApi::GetApiUtils().SendNotification(player_controller, FColorList::Orange, 1.5, delay, nullptr, *ArkHome::GetText("HomeTeleportStart"), delay);
-
-		}
-		else
-		{
-			ArkApi::GetApiUtils().SendChatMessage(player_controller, ArkHome::GetText("Sender"),
-			                                      *ArkHome::GetText("HomeUsage"));
-		}
+		const int delay = general.value("HomeTpDelay", 20);
+		if (Helper::ScheduleTeleport(player, steam_id, *destination, delay, price, &CompleteHomeTeleport))
+			ArkApi::GetApiUtils().SendChatMessage(player, ArkHome::GetText("Sender"), *ArkHome::GetText("HomeTeleportStart"), delay);
 	}
 
-	bool Hook_AShooterCharacter_Die(AShooterCharacter* _this, float KillingDamage, FDamageEvent* DamageEvent,
-	                                AController* Killer, AActor* DamageCauser)
+	float Hook_APrimalCharacter_TakeDamage(APrimalCharacter* character, float amount, const FDamageEvent& event,
+		AController* instigator, AActor* causer)
 	{
-		AShooterPlayerController* player = ArkApi::GetApiUtils().FindControllerFromCharacter(_this);
-		if (player)
+		uint64 steam_id = 0;
+		if (amount > 0 && Helper::HasPendingTeleports() && character->IsA(AShooterCharacter::GetPrivateStaticClass()))
 		{
-			const uint64 steam_id = ArkApi::IApiUtils::GetSteamIdFromController(player);
-
-			const auto player_iter = find(teleporting_players.begin(), teleporting_players.end(), steam_id);
-			if (player_iter != teleporting_players.end())
-			{
-				teleporting_players.erase(remove(teleporting_players.begin(), teleporting_players.end(), *player_iter),
-				                          teleporting_players.end());
-			}
-		}
-
-		return AShooterCharacter_Die_original(_this, KillingDamage, DamageEvent, Killer, DamageCauser);
-	}
-
-	float Hook_APrimalCharacter_TakeDamage(APrimalCharacter* _this, float Damage, FDamageEvent* DamageEvent, AController* EventInstigator, AActor* DamageCauser)
-	{
-		if (_this->IsA(AShooterCharacter::GetPrivateStaticClass()))
-		{
-			AShooterPlayerController* player = ArkApi::GetApiUtils().FindControllerFromCharacter(
-				static_cast<AShooterCharacter*>(_this));
+			auto* player = ArkApi::GetApiUtils().FindControllerFromCharacter(static_cast<AShooterCharacter*>(character));
 			if (player)
-			{
-				const uint64 steam_id = ArkApi::GetApiUtils().GetSteamIdFromController(player);
-
-				const auto player_iter = find(teleporting_players.begin(), teleporting_players.end(), steam_id);
-				if (player_iter != teleporting_players.end())
-				{
-					teleporting_players.erase(remove(teleporting_players.begin(), teleporting_players.end(), *player_iter),
-					                          teleporting_players.end());
-
-					Helper::Timer::threads.erase(steam_id);
-
-					Helper::DisableInput(player, false);
-
-					ArkApi::GetApiUtils().SendChatMessage(player, ArkHome::GetText("Sender"),
-					                                      *ArkHome::GetText("HomeInterrupt"));
-				}
-			}
+				steam_id = ArkApi::IApiUtils::GetSteamIdFromController(player);
 		}
 
-		return APrimalCharacter_TakeDamage_original(_this, Damage, DamageEvent, EventInstigator, DamageCauser);
+		const float damage = APrimalCharacter_TakeDamage_original(character, amount, event, instigator, causer);
+		if (steam_id && damage > 0)
+			Helper::CancelTeleport(steam_id, true);
+		return damage;
+	}
+}
+
+namespace HomeSystem
+{
+	bool IsEnemyStructureNear(AShooterPlayerController* player, int radius)
+	{
+		return radius > 0 && EnemyNear(ArkApi::IApiUtils::GetPosition(player), player->TargetingTeamField(), radius);
 	}
 
 	void Init()
 	{
-		auto& commands = ArkApi::GetCommands();
+		if (!ArkApi::GetHooks().SetHook(DamageHook, &Hook_APrimalCharacter_TakeDamage, &APrimalCharacter_TakeDamage_original))
+			throw std::runtime_error("ArkHomes could not install its damage hook");
 
-		commands.AddChatCommand(ArkHome::GetText("AddHomeCmd"), &AddHome);
-		commands.AddChatCommand(ArkHome::GetText("RemoveHomeCmd"), &RemoveHome);
-		commands.AddChatCommand(ArkHome::GetText("ListHomesCmd"), &ListHomes);
-		commands.AddChatCommand(ArkHome::GetText("HomeCmd"), &TpHome);
-
-		ArkApi::GetHooks().SetHook("AShooterCharacter.Die", &Hook_AShooterCharacter_Die, &AShooterCharacter_Die_original);
-		ArkApi::GetHooks().SetHook("APrimalCharacter.TakeDamage", &Hook_APrimalCharacter_TakeDamage,
-		                           &APrimalCharacter_TakeDamage_original);
+		registered_commands.reserve(4);
+		const auto register_chat = [](const char* key, auto callback)
+		{
+			registered_commands.push_back(ArkHome::GetText(key));
+			ArkApi::GetCommands().AddChatCommand(registered_commands.back(), callback);
+		};
+		register_chat("AddHomeCmd", &AddHome);
+		register_chat("RemoveHomeCmd", &RemoveHome);
+		register_chat("ListHomesCmd", &ListHomes);
+		register_chat("HomeCmd", &TpHome);
 	}
 
-	void RemoveHooks() {
+	void Unload()
+	{
+		if (APrimalCharacter_TakeDamage_original &&
+			ArkApi::GetHooks().DisableHook(DamageHook, &Hook_APrimalCharacter_TakeDamage))
+			APrimalCharacter_TakeDamage_original = nullptr;
 
-		ArkApi::GetHooks().DisableHook("APrimalCharacter.TakeDamage", &Hook_APrimalCharacter_TakeDamage);
-		ArkApi::GetHooks().DisableHook("AShooterCharacter.Die", &Hook_AShooterCharacter_Die);
-
-		ArkApi::GetCommands().RemoveChatCommand(ArkHome::GetText("AddHomeCmd"));
-		ArkApi::GetCommands().RemoveChatCommand(ArkHome::GetText("RemoveHomeCmd"));
-		ArkApi::GetCommands().RemoveChatCommand(ArkHome::GetText("ListHomesCmd"));
-		ArkApi::GetCommands().RemoveChatCommand(ArkHome::GetText("HomeCmd"));
-
+		for (const auto& command : registered_commands)
+			ArkApi::GetCommands().RemoveChatCommand(command);
+		registered_commands.clear();
 	}
-
 }

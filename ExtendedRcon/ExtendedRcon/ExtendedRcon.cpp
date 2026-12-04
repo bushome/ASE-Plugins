@@ -1,5 +1,7 @@
 #include "Helper.h"
 
+#include <memory>
+
 #ifdef RCON_ARK
 #pragma comment(lib, "ArkApi.lib")
 #else
@@ -544,6 +546,9 @@ void SpawnDino(RCONClientConnection* rcon_connection, RCONPacket* rcon_packet, U
 
 void GetTribeLog(RCONClientConnection* rcon_connection, RCONPacket* rcon_packet, UWorld*)
 {
+	if (!rcon_connection || !rcon_packet)
+		return;
+
 	FString msg = rcon_packet->Body;
 
 	TArray<FString> parsed;
@@ -555,7 +560,13 @@ void GetTribeLog(RCONClientConnection* rcon_connection, RCONPacket* rcon_packet,
 
 		try
 		{
-			tribe_id = std::stoi(*parsed[1]);
+			size_t consumed = 0;
+			tribe_id = std::stoi(*parsed[1], &consumed);
+			if (consumed != static_cast<size_t>(parsed[1].Len()))
+			{
+				SendRconReply(rcon_connection, rcon_packet->Id, "Invalid tribe ID");
+				return;
+			}
 		}
 		catch (const std::exception&)
 		{
@@ -563,10 +574,77 @@ void GetTribeLog(RCONClientConnection* rcon_connection, RCONPacket* rcon_packet,
 			return;
 		}
 
-		FTribeData* tribe_data = static_cast<FTribeData*>(FMemory::Malloc(0x128 + 0x28));
-		RtlSecureZeroMemory(tribe_data, 0x128 + 0x28);
+		auto* game_mode = ArkApi::GetApiUtils().GetShooterGameMode();
+		using StructOperation = void (*)(const UScriptStruct*, void*, int);
+		const auto initialize = reinterpret_cast<StructOperation>(GetAddress("UScriptStruct.InitializeScriptStruct"));
+		const auto destroy = reinterpret_cast<StructOperation>(GetAddress("UScriptStruct.DestroyScriptStruct"));
+		if (!game_mode || !initialize || !destroy)
+		{
+			SendRconReply(rcon_connection, rcon_packet->Id, "Tribe data is unavailable on this server build");
+			return;
+		}
 
-		if (!ArkApi::GetApiUtils().GetShooterGameMode()->GetOrLoadTribeData(tribe_id, tribe_data))
+#ifdef RCON_ARK
+		intptr_t log_offset = 0;
+		if (!FindNativeOffset("FTribeData.StaticStruct", nullptr) ||
+			!FindNativeOffset("UStruct.PropertiesSize", nullptr) || !FindNativeOffset("UStruct.MinAlignment", nullptr) ||
+			!FindNativeOffset("AShooterGameMode.GetOrLoadTribeData", nullptr) ||
+			!FindNativeOffset("FMemory.Malloc", nullptr) || !FindNativeOffset("FMemory.Free", nullptr) ||
+			!FindNativeOffset("FTribeData.TribeLog", &log_offset))
+		{
+			SendRconReply(rcon_connection, rcon_packet->Id, "Tribe data is unavailable on this server build");
+			return;
+		}
+#endif
+
+		auto* type = FTribeData::StaticStruct();
+		if (!type)
+		{
+			SendRconReply(rcon_connection, rcon_packet->Id, "Tribe data is unavailable on this server build");
+			return;
+		}
+
+		const int size = type->PropertiesSizeField();
+		const int alignment = type->MinAlignmentField();
+		if (size <= 0 || alignment <= 0 || (alignment & (alignment - 1)) != 0)
+		{
+			SendRconReply(rcon_connection, rcon_packet->Id, "Invalid native tribe data layout");
+			return;
+		}
+
+#ifdef RCON_ARK
+		if (log_offset < 0 || log_offset > size || static_cast<size_t>(size - log_offset) < sizeof(TArray<FString>))
+		{
+			SendRconReply(rcon_connection, rcon_packet->Id, "Invalid native tribe log layout");
+			return;
+		}
+#endif
+
+		struct TribeDataDeleter
+		{
+			const UScriptStruct* type;
+			StructOperation destroy = nullptr;
+			void operator()(FTribeData* data) const
+			{
+				if (destroy)
+					destroy(type, data, 1);
+				FMemory::Free(data);
+			}
+		};
+
+		const auto mask = static_cast<size_t>(alignment - 1);
+		const auto stride = (static_cast<size_t>(size) + mask) & ~mask;
+		auto* storage = static_cast<FTribeData*>(FMemory::Malloc(stride, alignment));
+		if (!storage)
+		{
+			SendRconReply(rcon_connection, rcon_packet->Id, "Failed to allocate tribe data");
+			return;
+		}
+		std::unique_ptr<FTribeData, TribeDataDeleter> tribe_data(storage, TribeDataDeleter{type});
+		initialize(type, storage, 1);
+		tribe_data.get_deleter().destroy = destroy;
+
+		if (!game_mode->GetOrLoadTribeData(tribe_id, storage))
 		{
 			SendRconReply(rcon_connection, rcon_packet->Id, "Failed to load tribe data");
 			return;
@@ -574,13 +652,11 @@ void GetTribeLog(RCONClientConnection* rcon_connection, RCONPacket* rcon_packet,
 
 		FString reply = "";
 
-		TArray<FString> logs = tribe_data->TribeLogField();
-		for (const FString& log : logs)
+		for (const FString& log : tribe_data->TribeLogField())
 		{
-			reply += log + "\n";
+			reply += log;
+			reply += L"\n";
 		}
-
-		FMemory::Free(tribe_data);
 
 		SendRconReply(rcon_connection, rcon_packet->Id, reply);
 	}
@@ -1041,7 +1117,11 @@ void DinoColor(RCONClientConnection* rcon_connection, RCONPacket* rcon_packet, U
 			return;
 		}
 
+		#ifdef RCON_ARK
+		UFunction* func = dino->FindFunctionChecked(FName("ForceUpdateColorSets", EFindName::FNAME_Find));
+#else
 		UFunction* func = dino->FindFunctionChecked(FName(L"ForceUpdateColorSets", EFindName::FNAME_Find, false));
+#endif
 		int args[] = {region, color};
 		if (func)
 		{
@@ -1056,78 +1136,85 @@ void DinoColor(RCONClientConnection* rcon_connection, RCONPacket* rcon_packet, U
 	}
 }
 
-void Load()
+namespace
 {
-	Log::Get().Init("ExtendedRcon");
-
-	auto& commands = ArkApi::GetCommands();
-
-	commands.AddRconCommand("GiveItemNum", &GiveItemNum);
-	commands.AddRconCommand("GiveItem", &GiveItemCmd);
-	commands.AddRconCommand("GiveItemToAll", &GiveItemToAll);
-	commands.AddRconCommand("AddExperience", &AddExperience);
-	commands.AddRconCommand("SetPlayerPos", &SetPlayerPos);
-	commands.AddRconCommand("GetPlayerPos", &GetPlayerPos);
-	commands.AddRconCommand("TeleportAllPlayers", &TeleportAllPlayers);
-	commands.AddRconCommand("KillPlayer", &KillPlayer);
-	commands.AddRconCommand("TeleportToPlayer", &TeleportToPlayer);
-	commands.AddRconCommand("ListPlayerDinos", &ListPlayerDinos);
-	commands.AddRconCommand("GetTribeIdOfPlayer", &GetTribeIdOfPlayer);
-	commands.AddRconCommand("SpawnDino", &SpawnDino);
-	commands.AddRconCommand("GetTribeLog", &GetTribeLog);
-	commands.AddRconCommand("GetDinoPos", &GetDinoPos);
-	commands.AddRconCommand("SetDinoPos", &SetDinoPos);
-	commands.AddRconCommand("SetImprintToPlayer", &SetImprintToPlayer);
-	commands.AddRconCommand("SetImprintQuality", &SetImprintQuality);
-	commands.AddRconCommand("AddDinoExperience", &AddDinoExperience);
-	commands.AddRconCommand("KillDino", &KillDino);
-	commands.AddRconCommand("ClientChat", &ClientChat);
-	commands.AddRconCommand("UnlockEngram", &UnlockEngram);
-	commands.AddRconCommand("ScriptCommand", &ScriptCommand);
-	commands.AddRconCommand("FeedDinos", &FeedDinos);
-	commands.AddRconCommand("DinoColor", &DinoColor);
-}
-
-void Unload()
-{
-	auto& commands = ArkApi::GetCommands();
-
-	commands.RemoveRconCommand("GiveItemNum");
-	commands.RemoveRconCommand("GiveItem");
-	commands.RemoveRconCommand("GiveItemToAll");
-	commands.RemoveRconCommand("AddExperience");
-	commands.RemoveRconCommand("SetPlayerPos");
-	commands.RemoveRconCommand("GetPlayerPos");
-	commands.RemoveRconCommand("TeleportAllPlayers");
-	commands.RemoveRconCommand("KillPlayer");
-	commands.RemoveRconCommand("TeleportToPlayer");
-	commands.RemoveRconCommand("ListPlayerDinos");
-	commands.RemoveRconCommand("GetTribeIdOfPlayer");
-	commands.RemoveRconCommand("SpawnDino");
-	commands.RemoveRconCommand("GetTribeLog");
-	commands.RemoveRconCommand("GetDinoPos");
-	commands.RemoveRconCommand("SetDinoPos");
-	commands.RemoveRconCommand("SetImprintToPlayer");
-	commands.RemoveRconCommand("SetImprintQuality");
-	commands.RemoveRconCommand("AddDinoExperience");
-	commands.RemoveRconCommand("KillDino");
-	commands.RemoveRconCommand("ClientChat");
-	commands.RemoveRconCommand("UnlockEngram");
-	commands.RemoveRconCommand("ScriptCommand");
-	commands.RemoveRconCommand("FeedDinos");
-	commands.RemoveRconCommand("DinoColor");
-}
-
-BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserved)
-{
-	switch (ul_reason_for_call)
+	struct RconCommand
 	{
-	case DLL_PROCESS_ATTACH:
-		Load();
-		break;
-	case DLL_PROCESS_DETACH:
-		Unload();
-		break;
+		const char* name;
+		void (*handler)(RCONClientConnection*, RCONPacket*, UWorld*);
+	};
+
+	constexpr RconCommand rcon_commands[] = {
+		{"GiveItemNum", &GiveItemNum},
+		{"GiveItem", &GiveItemCmd},
+		{"GiveItemToAll", &GiveItemToAll},
+		{"AddExperience", &AddExperience},
+		{"SetPlayerPos", &SetPlayerPos},
+		{"GetPlayerPos", &GetPlayerPos},
+		{"TeleportAllPlayers", &TeleportAllPlayers},
+		{"KillPlayer", &KillPlayer},
+		{"TeleportToPlayer", &TeleportToPlayer},
+		{"ListPlayerDinos", &ListPlayerDinos},
+		{"GetTribeIdOfPlayer", &GetTribeIdOfPlayer},
+		{"SpawnDino", &SpawnDino},
+		{"GetTribeLog", &GetTribeLog},
+		{"GetDinoPos", &GetDinoPos},
+		{"SetDinoPos", &SetDinoPos},
+		{"SetImprintToPlayer", &SetImprintToPlayer},
+		{"SetImprintQuality", &SetImprintQuality},
+		{"AddDinoExperience", &AddDinoExperience},
+		{"KillDino", &KillDino},
+		{"ClientChat", &ClientChat},
+		{"UnlockEngram", &UnlockEngram},
+		{"ScriptCommand", &ScriptCommand},
+		{"FeedDinos", &FeedDinos},
+		{"DinoColor", &DinoColor},
+	};
+
+	size_t registered_count = 0;
+
+	void Unload()
+	{
+		if (registered_count == 0)
+			return;
+
+		auto& commands = ArkApi::GetCommands();
+		while (registered_count != 0)
+		{
+			commands.RemoveRconCommand(rcon_commands[registered_count - 1].name);
+			--registered_count;
+		}
 	}
-	return TRUE;
+
+	void Load()
+	{
+		if (registered_count != 0)
+			return;
+
+		Log::Get().Init("ExtendedRcon");
+		auto& commands = ArkApi::GetCommands();
+		try
+		{
+			for (const auto& command : rcon_commands)
+			{
+				commands.AddRconCommand(command.name, command.handler);
+				++registered_count;
+			}
+		}
+		catch (...)
+		{
+			Unload();
+			throw;
+		}
+	}
+}
+
+extern "C" __declspec(dllexport) void Plugin_Init()
+{
+	Load();
+}
+
+extern "C" __declspec(dllexport) void Plugin_Unload()
+{
+	Unload();
 }

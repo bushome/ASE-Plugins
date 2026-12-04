@@ -59,11 +59,8 @@ namespace SafeZones
 
 	bool SafeZone::IsOverlappingActor(AActor* other) const
 	{
-		if (other)
-		{
-			return FVector::Distance(other->RootComponentField()->RelativeLocationField(), position) <= radius;
-		}
-		return false;
+		auto* root = other ? other->RootComponentField() : nullptr;
+		return root && FVector::Distance(root->RelativeLocationField(), position) <= radius;
 	}
 
 	void SafeZone::SendNotification(AShooterPlayerController* player, const FString& message,
@@ -291,7 +288,10 @@ namespace SafeZones
 			SafeZones::Tools::Timer::Get().DelayExec([](TWeakObjectPtr<APrimalCharacter> PawnPtr)
 				{
 					int idx = 0;
-					TArray<FName>& tags = PawnPtr.Get()->TagsField();
+					auto* pawn = PawnPtr.Get();
+					if (!pawn)
+						return;
+					TArray<FName>& tags = pawn->TagsField();
 					for (int i = 0; i < tags.Num(); i++)
 					{
 						FName& tag = tags[i];
@@ -301,7 +301,7 @@ namespace SafeZones
 						}
 					}
 				}
-			, 0, false, GetWeakReference(Pawn));
+			, 0, GetWeakReference(Pawn));
 		}
 	}
 
@@ -368,6 +368,7 @@ namespace SafeZones
 		}
 
 		actor->TargetingTeamField() = SAFEZONES_TEAM;
+		SafeZoneManager::Get().TrackBubble(this, actor);
 		actor->ForceReplicateNow(false, false);
 	}
 
@@ -378,16 +379,17 @@ namespace SafeZones
 
 	void SafeZone::RemoveTribesFromTribeWarPair(const int Id1, const int Id2)
 	{
-		tribe_war_checks.RemoveAll(
-			[&](const TPair<int, int>& pair) -> bool
+		for (int index = tribe_war_checks.Num() - 1; index >= 0; --index)
+		{
+			const auto& pair = tribe_war_checks[index];
+			const int first = pair.Get<0>();
+			const int second = pair.Get<1>();
+			if ((Id1 == first && Id2 == second) || (Id1 == second && Id2 == first))
 			{
-				const int pair1 = pair.Get<0>();
-				const int pair2 = pair.Get<1>();
-
-				return (Id1 == pair1 && Id2 == pair2)
-					|| (Id1 == pair2 && Id2 == pair1);
+				tribe_war_checks.RemoveAt(index);
+				break;
 			}
-		);
+		}
 	}
 
 	bool SafeZone::AreTribesInTribeWarCheck(const int Id1, const int Id2)

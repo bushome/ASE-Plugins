@@ -2,99 +2,123 @@
 
 #pragma comment(lib, "ArkApi.lib")
 
+namespace
+{
+	AShooterCharacter* GetAdminCharacter(APlayerController* controller)
+	{
+		if (!controller || !controller->IsA(AShooterPlayerController::GetPrivateStaticClass()))
+			return nullptr;
+
+		auto* player = static_cast<AShooterPlayerController*>(controller);
+		if (!player->bIsAdmin()())
+			return nullptr;
+
+		auto* character = player->GetPlayerCharacter();
+		return character && !character->IsDead() ? character : nullptr;
+	}
+
+	void ClearOwnership(APrimalStructure& structure, bool clear_team)
+	{
+		FString empty_name;
+		structure.OwningPlayerIDField() = 0;
+		structure.OwningPlayerNameField() = empty_name;
+		if (clear_team)
+			structure.OwnerNameField() = empty_name;
+		structure.NetUpdateOriginalOwnerNameAndID(0, &empty_name);
+		if (clear_team)
+			structure.NetUpdateTeamAndOwnerName(0, &empty_name);
+	}
+
+	void ClearAimedStructures(APlayerController* controller, bool clear_team)
+	{
+		auto* character = GetAdminCharacter(controller);
+		if (!character)
+			return;
+
+		AActor* actor = character->GetAimedActor(ECollisionChannel::ECC_GameTraceChannel1, nullptr,
+		                                         0.0f, 0.0f, nullptr, nullptr, false, false, false);
+		if (!actor || !actor->IsA(APrimalStructure::GetPrivateStaticClass()))
+			return;
+
+		auto* structure = static_cast<APrimalStructure*>(actor);
+		TArray<APrimalStructure*> linked_structures;
+		structure->GetAllLinkedStructures(&linked_structures);
+		ClearOwnership(*structure, clear_team);
+		for (auto* linked : linked_structures)
+		{
+			if (linked && linked != structure)
+				ClearOwnership(*linked, clear_team);
+		}
+	}
+}
+
 void RemoveOwnershipRadiusCmd(APlayerController* player_controller, FString* cmd, bool)
 {
+	if (!cmd || !GetAdminCharacter(player_controller))
+		return;
+
+	auto* world = ArkApi::GetApiUtils().GetWorld();
+	if (!world)
+		return;
+
 	TArray<FString> parsed;
 	cmd->ParseIntoArray(parsed, L" ", true);
+	if (!parsed.IsValidIndex(1))
+		return;
 
-	if (parsed.IsValidIndex(1))
+	int radius;
+	try
 	{
-		int radius;
-
-		try
-		{
-			radius = std::stoi(*parsed[1]);
-		}
-		catch (const std::exception& exception)
-		{
-			Log::GetLog()->error("({} {}) Parsing error {}", __FILE__, __FUNCTION__, exception.what());
+		size_t length = 0;
+		radius = std::stoi(*parsed[1], &length);
+		if (radius <= 0 || length != static_cast<size_t>(parsed[1].Len()))
 			return;
-		}
-
-		UWorld* world = ArkApi::GetApiUtils().GetWorld();
-
-		TArray<AActor*> new_actors;
-
-		TArray<AActor*> actors_ignore;
-		TArray<TEnumAsByte<enum EObjectTypeQuery>> types;
-
-		UKismetSystemLibrary::SphereOverlapActors_NEW(world, ArkApi::IApiUtils::GetPosition(player_controller),
-		                                              static_cast<float>(radius), &types, nullptr, &actors_ignore,
-		                                              &new_actors);
-
-		for (const auto& actor : new_actors)
-		{
-			if (actor->IsA(APrimalStructure::GetPrivateStaticClass()))
-			{
-				APrimalStructure* structure = static_cast<APrimalStructure*>(actor);
-
-				structure->OwningPlayerIDField() = 0;
-				structure->OwningPlayerNameField() = "";
-
-				FString new_name = "";
-				structure->NetUpdateOriginalOwnerNameAndID(0, &new_name);
-			}
-		}
 	}
-}
-
-void RemoveOwnershipCmd(APlayerController* player_controller, FString* cmd, bool)
-{
-	AShooterCharacter* character = static_cast<AShooterCharacter*>(player_controller->CharacterField());
-
-	AActor* actor = character->GetAimedActor(ECC_GameTraceChannel1, nullptr, 0.0, 0.0, nullptr, nullptr, false, false);
-	if (actor && actor->IsA(APrimalStructure::GetPrivateStaticClass()))
+	catch (const std::exception& exception)
 	{
-		APrimalStructure* structure = static_cast<APrimalStructure*>(actor);
+		Log::GetLog()->warn("Invalid RemoveOwnershipRadius argument: {}", exception.what());
+		return;
+	}
 
-		TArray<APrimalStructure*> out_linked_structures;
-		structure->GetAllLinkedStructures(&out_linked_structures);
+	TArray<AActor*> structures;
+	TArray<AActor*> actors_ignore;
+	TArray<TEnumAsByte<enum EObjectTypeQuery>> types;
+	auto* structure_class = APrimalStructure::GetPrivateStaticClass();
+	UKismetSystemLibrary::SphereOverlapActors_NEW(world, ArkApi::IApiUtils::GetPosition(player_controller),
+	                                              static_cast<float>(radius), &types, structure_class,
+	                                              &actors_ignore, &structures);
 
-		for (APrimalStructure* linked_structure : out_linked_structures)
-		{
-			linked_structure->OwningPlayerIDField() = 0;
-			linked_structure->OwningPlayerNameField() = "";
-
-			FString new_name = "";
-			linked_structure->NetUpdateOriginalOwnerNameAndID(0, &new_name);
-		}
+	for (auto* actor : structures)
+	{
+		if (actor && actor->IsA(structure_class))
+			ClearOwnership(*static_cast<APrimalStructure*>(actor), false);
 	}
 }
 
-void Load()
+void RemoveOwnershipCmd(APlayerController* player_controller, FString*, bool)
+{
+	ClearAimedStructures(player_controller, false);
+}
+
+void RemoveAllOwnershipCmd(APlayerController* player_controller, FString*, bool)
+{
+	ClearAimedStructures(player_controller, true);
+}
+
+extern "C" __declspec(dllexport) void Plugin_Init()
 {
 	Log::Get().Init("RemoveOwnership");
 
-	ArkApi::GetCommands().AddConsoleCommand("RemoveOwnershipRadius", &RemoveOwnershipRadiusCmd);
-	ArkApi::GetCommands().AddConsoleCommand("RemoveOwnership", &RemoveOwnershipCmd);
+	auto& commands = ArkApi::GetCommands();
+	commands.AddConsoleCommand("RemoveOwnershipRadius", &RemoveOwnershipRadiusCmd);
+	commands.AddConsoleCommand("RemoveOwnership", &RemoveOwnershipCmd);
+	commands.AddConsoleCommand("RemoveAllOwnership", &RemoveAllOwnershipCmd);
 }
 
-void Unload()
+extern "C" __declspec(dllexport) void Plugin_Unload()
 {
-	ArkApi::GetCommands().RemoveConsoleCommand("RemoveOwnershipRadius");
-	ArkApi::GetCommands().RemoveConsoleCommand("RemoveOwnership");
-}
-
-BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserved)
-{
-	switch (ul_reason_for_call)
-	{
-	case DLL_PROCESS_ATTACH:
-		Load();
-		break;
-	case DLL_PROCESS_DETACH:
-		Unload();
-		break;
-	}
-	return TRUE;
+	auto& commands = ArkApi::GetCommands();
+	commands.RemoveConsoleCommand("RemoveOwnershipRadius");
+	commands.RemoveConsoleCommand("RemoveOwnership");
+	commands.RemoveConsoleCommand("RemoveAllOwnership");
 }

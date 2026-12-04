@@ -3,292 +3,447 @@
 #include <API/ARK/Ark.h>
 
 #include <fstream>
+#include <optional>
 
 #pragma comment(lib, "ArkApi.lib")
 
-DECLARE_HOOK(AShooterGameMode_InitGame, void, AShooterGameMode*, FString*, FString*, FString*);
-//DECLARE_HOOK(APrimalStructure_Die, bool, APrimalStructure*, float, FDamageEvent*, AController*, AActor*);
-DECLARE_HOOK(APrimalStructure_IsAllowedToBuild, int, APrimalStructure*, APlayerController*, FVector, FRotator,
-	FPlacementData*, bool, FRotator, bool);
-
-std::map<FString, std::unordered_map<int, int>> all_structures;
-std::unordered_map<int, int> structures_count;
-
-nlohmann::json config;
-
-FString GetText(const std::string& str)
+namespace
 {
-	return FString(ArkApi::Tools::Utf8Decode(config["Messages"].value(str, "No message")).c_str());
-}
+	constexpr int PlacementAllowed = 1;
+	constexpr int PlacementDenied = 0;
+	constexpr auto PlacementHook = "APrimalStructure.IsAllowedToBuild";
+	constexpr auto PlacedHook = "APrimalStructure.PlacedStructure";
+	constexpr auto DestroyedHook = "APrimalStructure.Destroyed";
+	constexpr auto JoinTribeHook = "AShooterPlayerState.AddToTribe";
 
-FString GetBlueprint(UObjectBase* object)
-{
-	if (object != nullptr && object->ClassField() != nullptr)
+	DECLARE_HOOK(APrimalStructure_IsAllowedToBuild, int, APrimalStructure*, APlayerController*, FVector, FRotator,
+		FPlacementData*, bool, FRotator, bool);
+	DECLARE_HOOK(APrimalStructure_PlacedStructure, void, APrimalStructure*, AShooterPlayerController*);
+	DECLARE_HOOK(APrimalStructure_Destroyed, void, APrimalStructure*);
+	DECLARE_HOOK(AShooterPlayerState_AddToTribe, bool, AShooterPlayerState*, FTribeData*, bool, bool, bool, APlayerController*);
+
+	struct Rule
 	{
-		FString path_name;
-		object->ClassField()->GetDefaultObject(true)->GetFullName(&path_name, nullptr);
+		FString name;
+		int limit;
+	};
 
-		if (int find_index = 0; path_name.FindChar(' ', find_index))
+	struct Settings
+	{
+		std::map<FString, size_t> rules_by_path;
+		std::vector<Rule> rules;
+		int max_amount;
+		int check_interval;
+		bool ignore_admin;
+		float notification_scale;
+		float notification_time;
+		FString sender;
+		FString show_command;
+		FString reached_limit;
+		FString show_format;
+		FString total_format;
+		bool show_notification;
+		FLinearColor show_color;
+		float show_scale;
+		float show_time;
+		FString inviting_merge_fail;
+		FString invited_merge_fail;
+		FString inviting_tribe_fail;
+		FString invited_player_fail;
+	};
+
+	struct Counts
+	{
+		int total = 0;
+		std::vector<int> by_rule;
+	};
+
+	struct StructureCount
+	{
+		int team;
+		std::optional<size_t> rule;
+	};
+
+	struct ClassRule
+	{
+		FName name;
+		std::optional<size_t> rule;
+	};
+
+	struct WorldCounts
+	{
+		std::unordered_map<int, Counts> teams;
+		// Actor pointers are identities here. Destruction erases them and each recount replaces the index.
+		std::unordered_map<const APrimalStructure*, StructureCount> actors;
+	};
+
+	// The placement, destruction, tribe, command, and timer callbacks run on the game thread.
+	Settings settings;
+	WorldCounts counts;
+	std::unordered_map<UClass*, ClassRule> class_rules;
+	UWorld* counted_world = nullptr;
+	std::chrono::steady_clock::time_point next_recount;
+	bool commands_started = false;
+	bool loaded = false;
+
+	Settings ReadConfig()
+	{
+		std::ifstream file(ArkApi::Tools::GetCurrentDir() + "/ArkApi/Plugins/StructuresLimit/config.json");
+		if (!file)
+			throw std::runtime_error("Can't open StructuresLimit config.json");
+
+		const auto config = nlohmann::json::parse(file);
+		const auto& general = config.at("General");
+		const auto& messages = config.at("Messages");
+		const auto& structures = config.at("Structures");
+		if (!structures.is_object())
+			throw std::runtime_error("Structures must be a JSON object");
+
+		const auto read_text = [&](const char* key, const char* fallback)
 		{
-			path_name = "Blueprint'" + path_name.Mid(find_index + 1,
-			                                         path_name.Len() - (find_index + (path_name.EndsWith(
-				                                                                          "_C", ESearchCase::
-				                                                                          CaseSensitive)
-				                                                                          ? 3
-				                                                                          : 1))) + "'";
-			return path_name.Replace(L"Default__", L"", ESearchCase::CaseSensitive);
+			return FString(ArkApi::Tools::Utf8Decode(messages.value(key, fallback)).c_str());
+		};
+
+		Settings result{};
+		result.max_amount = general.at("MaxAmount").get<int>();
+		result.check_interval = (std::max)(1, general.value("CheckInterval", 30));
+		result.ignore_admin = general.value("IgnoreAdmin", false);
+		result.notification_scale = general.value("NotificationScale", 1.3f);
+		result.notification_time = general.value("NotificationDisplayTime", 4.0f);
+		result.sender = read_text("Sender", "StructuresLimit");
+		result.show_command = read_text("ShowLimitsCmd", "/ShowLimits");
+		result.reached_limit = read_text("ReachLimit", "You have reached the structure limit.");
+		result.show_format = read_text("ShowLimitMsg", "{}: {}/{}\n");
+		result.total_format = read_text("TotalLimitMsg", "Total: {}/{}");
+		result.show_notification = messages.value("ShowLimitsType", "Chat") == "Notification";
+		const auto color = messages.value("NotificationColor", nlohmann::json::object());
+		result.show_color = FLinearColor(color.value("Red", 1.0f), color.value("Green", 0.0f), color.value("Blue", 0.5f));
+		result.show_scale = messages.value("ShowLimitsScale", 1.0f);
+		result.show_time = messages.value("ShowLimitsDisplayTime", 10.0f);
+		result.inviting_merge_fail = read_text("InvitingMergeFail", "The combined tribes would exceed a structure limit.");
+		result.invited_merge_fail = read_text("InvitedMergeFail", "The combined tribes would exceed a structure limit.");
+		result.inviting_tribe_fail = read_text("InvitingTribeFail", "That player would put your tribe over a structure limit.");
+		result.invited_player_fail = read_text("InvitedPlayerFail", "Joining this tribe would exceed a structure limit.");
+		if (result.max_amount < 0 || result.show_command.IsEmpty())
+			throw std::runtime_error("MaxAmount must be nonnegative and ShowLimitsCmd must be set");
+
+		result.rules.reserve(structures.size());
+		for (auto it = structures.begin(); it != structures.end(); ++it)
+		{
+			const int limit = it.value().at("Count").get<int>();
+			if (limit < 0)
+				throw std::runtime_error("Structure Count must be nonnegative for " + it.key());
+			FString path(ArkApi::Tools::Utf8Decode(it.key()).c_str());
+			result.rules_by_path.emplace(path, result.rules.size());
+			result.rules.push_back({FString(ArkApi::Tools::Utf8Decode(it.value().value("Name", it.key())).c_str()), limit});
 		}
+		return result;
 	}
 
-	return FString("");
-}
-
-void UpdateStructuresCount()
-{
-	all_structures.clear();
-	structures_count.clear();
-
-	auto& structures_map = config["Structures"];
-	for (auto iter = structures_map.begin(); iter != structures_map.end(); ++iter)
+	std::optional<size_t> RuleForClass(UClass* item_class)
 	{
-		const std::string name_str = iter.key();
+		if (!item_class || settings.rules.empty())
+			return std::nullopt;
 
-		all_structures[name_str.c_str()] = {};
+		const FName name = item_class->NameField();
+		const auto cached = class_rules.find(item_class);
+		if (cached != class_rules.end() && cached->second.name.ComparisonIndex == name.ComparisonIndex &&
+			cached->second.name.Number == name.Number)
+			return cached->second.rule;
+
+		const auto configured = settings.rules_by_path.find(ArkApi::IApiUtils::GetClassBlueprint(item_class));
+		const auto rule = configured == settings.rules_by_path.end() ? std::nullopt : std::optional<size_t>(configured->second);
+		class_rules.insert_or_assign(item_class, ClassRule{name, rule});
+		return rule;
 	}
 
-	const auto& actors = ArkApi::GetApiUtils().GetWorld()->PersistentLevelField()->GetActorsField();
-	for (AActor* actor : actors)
+	std::optional<size_t> RuleForStructure(APrimalStructure& structure)
 	{
-		if (actor != nullptr && actor->IsA(APrimalStructure::GetPrivateStaticClass()))
+		if (const auto rule = RuleForClass(structure.ClassField()))
+			return rule;
+		if (const auto rule = RuleForClass(structure.PickupGivesItemField().uClass))
+			return rule;
+		return RuleForClass(structure.ConsumesPrimalItemField().uClass);
+	}
+
+	void CountStructure(WorldCounts& current, APrimalStructure& structure)
+	{
+		const int team = structure.TargetingTeamField();
+		if (team == 0 || current.actors.find(&structure) != current.actors.end())
+			return;
+
+		auto& team_counts = current.teams[team];
+		const auto rule = RuleForStructure(structure);
+		team_counts.by_rule.resize(settings.rules.size());
+		current.actors.emplace(&structure, StructureCount{team, rule});
+		++team_counts.total;
+		if (rule)
+			++team_counts.by_rule[*rule];
+	}
+
+	void Recount(UWorld* world)
+	{
+		WorldCounts fresh;
+		class_rules.clear();
+		if (world)
 		{
-			const int team_id = actor->TargetingTeamField();
-			if (team_id != 0)
+			auto* structure_class = APrimalStructure::GetPrivateStaticClass();
+			for (auto* level : world->LevelsField())
 			{
-				++structures_count[team_id];
+				if (!level)
+					continue;
 
-				auto* structure = static_cast<APrimalStructure*>(actor);
-
-				const FString path_name = GetBlueprint(structure);
-
-				if (const auto& iter = all_structures.find(path_name);
-					iter != all_structures.end())
+				for (auto* actor : level->GetActorsField())
 				{
-					int& count = iter->second[team_id];
-					++count;
+					if (actor && actor->IsA(structure_class) && !actor->bPendingKillPending()())
+						CountStructure(fresh, *static_cast<APrimalStructure*>(actor));
 				}
 			}
 		}
-	}
-}
-
-void Hook_AShooterGameMode_InitGame(AShooterGameMode* a_shooter_game_mode, FString* map_name, FString* options,
-                                    FString* error_message)
-{
-	AShooterGameMode_InitGame_original(a_shooter_game_mode, map_name, options, error_message);
-
-	UpdateStructuresCount();
-}
-
-/*bool Hook_APrimalStructure_Die(APrimalStructure* _this, float KillingDamage, FDamageEvent* DamageEvent,
-                               AController* Killer, AActor* DamageCauser)
-{
-	const int team_id = _this->TargetingTeamField();
-
-	int& struct_count = structures_count[team_id];
-	if (struct_count > 0)
-		--struct_count;
-
-	const FString path_name = GetBlueprint(_this);
-
-	if (const auto& iter = all_structures.find(path_name);
-		iter != all_structures.end())
-	{
-		int& count = iter->second[team_id];
-		if (count > 0)
-			--count;
+		counts = std::move(fresh);
+		counted_world = world;
+		next_recount = std::chrono::steady_clock::now() + std::chrono::seconds(settings.check_interval);
 	}
 
-	return APrimalStructure_Die_original(_this, KillingDamage, DamageEvent, Killer, DamageCauser);
-}*/
-
-int Hook_APrimalStructure_IsAllowedToBuild(APrimalStructure* _this, APlayerController* PC, FVector AtLocation,
-                                           FRotator AtRotation, FPlacementData* OutPlacementData,
-                                           bool bDontAdjustForMaxRange, FRotator PlayerViewRotation,
-                                           bool bFinalPlacement)
-{
-	if (bFinalPlacement && PC != nullptr)
+	void Update()
 	{
-		const int team_id = _this->TargetingTeamField();
+		auto* world = ArkApi::GetApiUtils().GetWorld();
+		if (world != counted_world || (world && std::chrono::steady_clock::now() >= next_recount))
+			Recount(world);
+	}
 
-		int& struct_count = structures_count[team_id];
-		if (struct_count >= config["General"].value("MaxAmount", 0))
+	AShooterPlayerController* ShooterController(APlayerController* controller)
+	{
+		return controller && controller->IsA(AShooterPlayerController::GetPrivateStaticClass())
+			? static_cast<AShooterPlayerController*>(controller) : nullptr;
+	}
+
+	const Counts& TeamCounts(int team)
+	{
+		static const Counts empty;
+		const auto found = counts.teams.find(team);
+		return found == counts.teams.end() ? empty : found->second;
+	}
+
+	int RuleCount(const Counts& team, size_t rule)
+	{
+		return team.by_rule.empty() ? 0 : team.by_rule[rule];
+	}
+
+	int Hook_APrimalStructure_IsAllowedToBuild(APrimalStructure* structure, APlayerController* controller, FVector location,
+		FRotator rotation, FPlacementData* placement, bool skip_range, FRotator view, bool final_placement)
+	{
+		const int result = APrimalStructure_IsAllowedToBuild_original(structure, controller, location, rotation,
+			placement, skip_range, view, final_placement);
+		if (result != PlacementAllowed || !final_placement)
+			return result;
+
+		auto* player = ShooterController(controller);
+		if (!player || (settings.ignore_admin && player->bIsAdmin()()))
+			return result;
+
+		Update();
+		const int team = player->TargetingTeamField();
+		if (!counted_world || team == 0)
+			return result;
+
+		const auto& current = TeamCounts(team);
+		const auto rule = RuleForStructure(*structure);
+		if (current.total < settings.max_amount &&
+			(!rule || RuleCount(current, *rule) < settings.rules[*rule].limit))
+			return result;
+
+		ArkApi::GetApiUtils().SendNotification(player, FColorList::Red, settings.notification_scale,
+			settings.notification_time, nullptr, L"{}", *settings.reached_limit);
+		return PlacementDenied;
+	}
+
+	void Hook_APrimalStructure_PlacedStructure(APrimalStructure* structure, AShooterPlayerController* player)
+	{
+		APrimalStructure_PlacedStructure_original(structure, player);
+		if (!structure->bPendingKillPending()())
+			CountStructure(counts, *structure);
+	}
+
+	void Hook_APrimalStructure_Destroyed(APrimalStructure* structure)
+	{
+		const auto found = counts.actors.find(structure);
+		if (found != counts.actors.end())
 		{
-			const float display_scale = config["General"]["NotificationScale"];
-			const float display_time = config["General"]["NotificationDisplayTime"];
-
-			ArkApi::GetApiUtils().SendNotification(static_cast<AShooterPlayerController*>(PC), FLinearColor(1, 0, 0),
-			                                       display_scale, display_time, nullptr, *GetText("ReachLimit"));
-
-			return 0;
+			auto& team = counts.teams.at(found->second.team);
+			--team.total;
+			if (found->second.rule)
+				--team.by_rule[*found->second.rule];
+			counts.actors.erase(found);
 		}
+		APrimalStructure_Destroyed_original(structure);
+	}
 
-		const FString path_name = GetBlueprint(_this);
-
-		if (const auto& iter = all_structures.find(path_name);
-			iter != all_structures.end())
+	bool WouldExceedLimit(const Counts& source, const Counts& destination)
+	{
+		if (source.total == 0)
+			return false;
+		if (static_cast<int64>(source.total) + destination.total > settings.max_amount)
+			return true;
+		for (size_t rule = 0; rule < settings.rules.size(); ++rule)
 		{
-			int& count = iter->second[team_id];
-			if (count >= config["Structures"].value(path_name.ToString(), nlohmann::json::object())
-			                                 .value("Count", 9999))
+			const int incoming = RuleCount(source, rule);
+			if (incoming > 0 && static_cast<int64>(incoming) + RuleCount(destination, rule) > settings.rules[rule].limit)
+				return true;
+		}
+		return false;
+	}
+
+	bool Hook_AShooterPlayerState_AddToTribe(AShooterPlayerState* state, FTribeData* tribe, bool merge, bool force,
+		bool from_invite, APlayerController* inviter)
+	{
+		auto* player = ShooterController(state->GetOwnerController());
+		auto* current_tribe = state->MyTribeDataField();
+		// Ordinary invitations from an existing tribe leave that tribe's structures behind.
+		if (player && tribe && !force && from_invite && (merge || !current_tribe || current_tribe->TribeIDField() == 0) &&
+			!(settings.ignore_admin && player->bIsAdmin()()))
+		{
+			Update();
+			const int source = player->TargetingTeamField();
+			const int destination = tribe->TribeIDField();
+			if (source != 0 && destination != 0 && source != destination &&
+				WouldExceedLimit(TeamCounts(source), TeamCounts(destination)))
 			{
-				const float display_scale = config["General"]["NotificationScale"];
-				const float display_time = config["General"]["NotificationDisplayTime"];
-
-				ArkApi::GetApiUtils().SendNotification(static_cast<AShooterPlayerController*>(PC),
-				                                       FLinearColor(1, 0, 0),
-				                                       display_scale, display_time, nullptr, *GetText("ReachLimit"));
-
-				return 0;
+				auto& api = ArkApi::GetApiUtils();
+				api.SendChatMessage(player, settings.sender, L"{}",
+					*(merge ? settings.invited_merge_fail : settings.invited_player_fail));
+				if (auto* admin = ShooterController(inviter))
+					api.SendChatMessage(admin, settings.sender, L"{}",
+						*(merge ? settings.inviting_merge_fail : settings.inviting_tribe_fail));
+				return false;
 			}
-
-			++count;
 		}
 
-		++struct_count;
+		const bool added = AShooterPlayerState_AddToTribe_original(state, tribe, merge, force, from_invite, inviter);
+		if (added)
+			next_recount = {};
+		return added;
 	}
 
-	return APrimalStructure_IsAllowedToBuild_original(_this, PC, AtLocation, AtRotation, OutPlacementData,
-	                                                  bDontAdjustForMaxRange, PlayerViewRotation, bFinalPlacement);
-}
-
-std::chrono::system_clock::time_point next_time;
-
-void Update()
-{
-	const auto now = std::chrono::system_clock::now();
-	if (now >= next_time)
+	void ShowStructuresLimits(AShooterPlayerController* player, FString*, EChatSendMode::Type)
 	{
-		next_time = now + std::chrono::seconds(config["General"].value("CheckInterval", 30));
+		if (ArkApi::IApiUtils::IsPlayerDead(player))
+			return;
 
-		UpdateStructuresCount();
+		Update();
+		try
+		{
+			const auto& team = TeamCounts(player->TargetingTeamField());
+			FString text;
+			for (size_t i = 0; i < settings.rules.size(); ++i)
+			{
+				const auto& rule = settings.rules[i];
+				text += FString::Format(*settings.show_format, *rule.name, RuleCount(team, i), rule.limit);
+			}
+			text += FString::Format(*settings.total_format, team.total, settings.max_amount);
+			auto& api = ArkApi::GetApiUtils();
+			if (settings.show_notification)
+				api.SendNotification(player, settings.show_color, settings.show_scale, settings.show_time, nullptr, L"{}", *text);
+			else
+				api.SendChatMessage(player, settings.sender, L"{}", *text);
+		}
+		catch (const std::exception& exception)
+		{
+			Log::GetLog()->warn("Could not show structure limits: {}", exception.what());
+		}
+	}
+
+	void GetBpPathCmd(APlayerController* controller, FString*, bool)
+	{
+		auto* player = ShooterController(controller);
+		auto* character = player ? player->GetPlayerCharacter() : nullptr;
+		if (!character || character->IsDead())
+			return;
+
+		auto* actor = character->GetAimedActor(ECollisionChannel::ECC_GameTraceChannel2, nullptr,
+			0.0f, 0.0f, nullptr, nullptr, false, false, false);
+		if (!actor || !actor->IsA(APrimalStructure::GetPrivateStaticClass()))
+			return;
+
+		auto* structure = static_cast<APrimalStructure*>(actor);
+		auto* item = structure->PickupGivesItemField().uClass;
+		if (!item)
+			item = structure->ConsumesPrimalItemField().uClass;
+		const auto path = ArkApi::IApiUtils::GetClassBlueprint(item ? item : structure->ClassField());
+		ArkApi::GetApiUtils().SendChatMessage(player, settings.sender, L"{}", *path);
+		Log::GetLog()->info("Structure blueprint: {}", path.ToString());
+	}
+
+	template <typename Hook>
+	void InstallHook(const char* name, Hook* detour, Hook** original)
+	{
+		if (!ArkApi::GetHooks().SetHook(name, detour, original))
+			throw std::runtime_error(std::string("Could not install StructuresLimit hook ") + name);
+	}
+
+	template <typename Hook>
+	void RemoveHook(const char* name, Hook* detour, Hook*& original)
+	{
+		if (!original)
+			return;
+
+		if (ArkApi::GetHooks().DisableHook(name, detour))
+			original = nullptr;
+		else
+			Log::GetLog()->error("Could not remove StructuresLimit hook {}", name);
 	}
 }
 
-void ShowStructuresLimits(AShooterPlayerController* player_controller, FString* /*unused*/, bool /*unused*/)
+extern "C" __declspec(dllexport) void Plugin_Unload()
 {
-	if (ArkApi::IApiUtils::IsPlayerDead(player_controller))
+	if (commands_started)
 	{
+		auto& commands = ArkApi::GetCommands();
+		commands.RemoveConsoleCommand("GetBp");
+		commands.RemoveChatCommand(settings.show_command);
+		commands.RemoveOnTimerCallback("StructuresLimit");
+		commands_started = false;
+	}
+
+	RemoveHook(PlacementHook, &Hook_APrimalStructure_IsAllowedToBuild, APrimalStructure_IsAllowedToBuild_original);
+	RemoveHook(JoinTribeHook, &Hook_AShooterPlayerState_AddToTribe, AShooterPlayerState_AddToTribe_original);
+	RemoveHook(PlacedHook, &Hook_APrimalStructure_PlacedStructure, APrimalStructure_PlacedStructure_original);
+	RemoveHook(DestroyedHook, &Hook_APrimalStructure_Destroyed, APrimalStructure_Destroyed_original);
+	counts = {};
+	class_rules.clear();
+	counted_world = nullptr;
+	next_recount = {};
+	loaded = false;
+}
+
+extern "C" __declspec(dllexport) void Plugin_Init()
+{
+	if (loaded)
 		return;
-	}
+
+	Log::Get().Init("StructuresLimit");
+	settings = ReadConfig();
 
 	try
 	{
-		FString text;
+		InstallHook(DestroyedHook, &Hook_APrimalStructure_Destroyed, &APrimalStructure_Destroyed_original);
+		InstallHook(PlacedHook, &Hook_APrimalStructure_PlacedStructure, &APrimalStructure_PlacedStructure_original);
+		InstallHook(JoinTribeHook, &Hook_AShooterPlayerState_AddToTribe, &AShooterPlayerState_AddToTribe_original);
+		InstallHook(PlacementHook, &Hook_APrimalStructure_IsAllowedToBuild, &APrimalStructure_IsAllowedToBuild_original);
 
-		const int team_id = player_controller->TargetingTeamField();
+		auto& commands = ArkApi::GetCommands();
+		commands_started = true;
+		commands.AddOnTimerCallback("StructuresLimit", &Update);
+		commands.AddChatCommand(settings.show_command, &ShowStructuresLimits);
+		commands.AddConsoleCommand("GetBp", &GetBpPathCmd);
 
-		const int struct_count = structures_count[team_id];
-		const int max_struct_count = config["General"]["MaxAmount"];
-
-		for (const auto& data : all_structures)
-		{
-			const FString bp = data.first;
-
-			const int count = data.second.find(team_id) == data.second.end()
-				                  ? 0
-				                  : data.second.at(team_id);
-
-			const auto str_config = config["Structures"].value(bp.ToString(), nlohmann::json::object());
-
-			const int max_count = str_config.value("Count", 9999);
-			const std::string name = str_config.value("Name", "");
-
-			text += FString::Format(*GetText("ShowLimitMsg"), ArkApi::Tools::Utf8Decode(name).c_str(), count,
-			                        max_count);
-		}
-
-		text += FString::Format(*GetText("TotalLimitMsg"), struct_count, max_struct_count);
-
-		ArkApi::GetApiUtils().SendChatMessage(player_controller, GetText("Sender"),
-		                                      *text);
+		if (ArkApi::GetApiUtils().GetStatus() == ArkApi::ServerStatus::Ready)
+			Update();
+		loaded = true;
 	}
-	catch (const std::exception& exception)
+	catch (...)
 	{
-		Log::GetLog()->warn(exception.what());
+		Plugin_Unload();
+		throw;
 	}
-}
-
-void GetBpPathCmd(APlayerController* player, FString* /*unused*/, bool /*unused*/)
-{
-	auto* player_controller = static_cast<AShooterPlayerController*>(player);
-
-	if (ArkApi::IApiUtils::IsPlayerDead(player_controller))
-	{
-		return;
-	}
-
-	AActor* actor = player_controller->GetPlayerCharacter()->GetAimedActor(
-		ECC_GameTraceChannel2, nullptr, 0.0, 0.0, nullptr, nullptr,
-		false, false);
-
-	if (actor != nullptr && actor->IsA(APrimalStructure::GetPrivateStaticClass()))
-	{
-		const FString path_name = GetBlueprint(actor);
-
-		ArkApi::GetApiUtils().SendChatMessage(player_controller, GetText("Sender"),
-		                                      *path_name);
-
-		Log::GetLog()->info(path_name.ToString());
-	}
-}
-
-void ReadConfig()
-{
-	const std::string config_path = ArkApi::Tools::GetCurrentDir() + "/ArkApi/Plugins/StructuresLimit/config.json";
-	std::ifstream file{config_path};
-	if (!file.is_open())
-	{
-		throw std::runtime_error("Can't open config.json");
-	}
-
-	file >> config;
-
-	file.close();
-}
-
-void Load()
-{
-	Log::Get().Init("StructuresLimit");
-
-	ReadConfig();
-
-	next_time = std::chrono::system_clock::now();
-
-	auto& hooks = ArkApi::GetHooks();
-
-	hooks.SetHook("AShooterGameMode.InitGame", &Hook_AShooterGameMode_InitGame,
-	              &AShooterGameMode_InitGame_original);
-	//hooks.SetHook("APrimalStructure.Die", &Hook_APrimalStructure_Die,
-	//&APrimalStructure_Die_original);
-	hooks.SetHook("APrimalStructure.IsAllowedToBuild", &Hook_APrimalStructure_IsAllowedToBuild,
-	              &APrimalStructure_IsAllowedToBuild_original);
-
-	ArkApi::GetCommands().AddOnTimerCallback("StructuresLimit", &Update);
-
-	ArkApi::GetCommands().AddChatCommand(*GetText("ShowLimitsCmd"), &ShowStructuresLimits);
-
-	ArkApi::GetCommands().AddConsoleCommand("GetBp", &GetBpPathCmd);
-}
-
-BOOL APIENTRY DllMain(HMODULE /*hModule*/, DWORD ul_reason_for_call, LPVOID /*lpReserved*/)
-{
-	switch (ul_reason_for_call)
-	{
-	case DLL_PROCESS_ATTACH:
-		Load();
-		break;
-	case DLL_PROCESS_DETACH:
-		break;
-	}
-	return TRUE;
 }

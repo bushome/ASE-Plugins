@@ -1,6 +1,6 @@
 {
   "FullName":"Extended Rcon",
-  "Description":"Additional RCON commands",
-  "Version":2.7,
-  "MinApiVersion":2.6
+  "Description":"Additional RCON commands (local source build)",
+  "Version":2.8,
+  "MinApiVersion":3.56
 }

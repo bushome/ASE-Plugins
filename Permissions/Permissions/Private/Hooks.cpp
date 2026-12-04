@@ -50,4 +50,11 @@ namespace Permissions::Hooks
 								   &Hook_AShooterPlayerController_ClientNotifyAdmin,
 								   &AShooterPlayerController_ClientNotifyAdmin_original);
 	}
+
+	void Unload()
+	{
+		auto& hooks = ArkApi::GetHooks();
+		hooks.DisableHook("AShooterPlayerController.ClientNotifyAdmin", &Hook_AShooterPlayerController_ClientNotifyAdmin);
+		hooks.DisableHook("AShooterGameMode.HandleNewPlayer_Implementation", &Hook_AShooterGameMode_HandleNewPlayer);
+	}
 }

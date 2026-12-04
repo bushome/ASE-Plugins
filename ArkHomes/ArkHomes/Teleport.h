@@ -3,4 +3,5 @@
 namespace Teleport
 {
 	void Init();
+	void Unload();
 }

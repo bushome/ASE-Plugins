@@ -26,9 +26,7 @@
 #pragma comment(lib, "AtlasApi.lib")
 #endif
 
-// Runs the background database sync. Created at the end of Load(), not as a global: its threads
-// can't start while the loader lock is held, so a pool built during DLL load and torn down by a
-// failed load would wait on them forever.
+// The loader exports start and join the database workers outside the Windows loader lock.
 std::unique_ptr<thread_pool> pool;
 namespace Permissions
 {
@@ -1061,29 +1059,54 @@ namespace Permissions
 
 		ArkApi::GetCommands().AddOnTimerCallback("DatabaseSync", &DatabaseSync);
 
-		pool = std::make_unique<thread_pool>();
-		pool->sleep_duration = 20000; // "if not set, default is 1ms which is overkill and will increase cpu usage a lot" - @Lethal 2021
+		pool = std::make_unique<thread_pool>(std::thread::hardware_concurrency(), 20000);
+
 	}
 }
 
-BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserved)
+extern "C" __declspec(dllexport) void Plugin_Init()
 {
-	switch (ul_reason_for_call)
-	{
-	case DLL_PROCESS_ATTACH:
-		// An exception must not escape DllMain. Returning FALSE makes the plugin fail to load cleanly. This is safe
-		// only because Load() creates the thread pool last, so a failure leaves no threads behind to join.
-		try
-		{
-			Permissions::Load();
-		}
-		catch (...)
-		{
-			return FALSE;
-		}
-		break;
-	case DLL_PROCESS_DETACH:
-		break;
-	}
-	return TRUE;
+	Permissions::Load();
+}
+
+extern "C" __declspec(dllexport) void Plugin_Unload()
+{
+	auto& commands = ArkApi::GetCommands();
+	commands.RemoveOnTimerCallback("DatabaseSync");
+	Permissions::Hooks::Unload();
+	commands.RemoveConsoleCommand("Permissions.Add");
+	commands.RemoveRconCommand("Permissions.Add");
+	commands.RemoveConsoleCommand("Permissions.Remove");
+	commands.RemoveRconCommand("Permissions.Remove");
+	commands.RemoveConsoleCommand("Permissions.RemoveTimed");
+	commands.RemoveRconCommand("Permissions.RemoveTimed");
+	commands.RemoveConsoleCommand("Permissions.AddTimed");
+	commands.RemoveRconCommand("Permissions.AddTimed");
+	commands.RemoveConsoleCommand("Permissions.AddGroup");
+	commands.RemoveRconCommand("Permissions.AddGroup");
+	commands.RemoveConsoleCommand("Permissions.RemoveGroup");
+	commands.RemoveRconCommand("Permissions.RemoveGroup");
+	commands.RemoveConsoleCommand("Permissions.Grant");
+	commands.RemoveRconCommand("Permissions.Grant");
+	commands.RemoveConsoleCommand("Permissions.Revoke");
+	commands.RemoveRconCommand("Permissions.Revoke");
+	commands.RemoveConsoleCommand("Permissions.PlayerGroups");
+	commands.RemoveRconCommand("Permissions.PlayerGroups");
+	commands.RemoveConsoleCommand("Permissions.GroupPermissions");
+	commands.RemoveRconCommand("Permissions.GroupPermissions");
+	commands.RemoveConsoleCommand("Permissions.ListGroups");
+	commands.RemoveRconCommand("Permissions.ListGroups");
+	commands.RemoveConsoleCommand("Permissions.AddTribe");
+	commands.RemoveRconCommand("Permissions.AddTribe");
+	commands.RemoveConsoleCommand("Permissions.RemoveTribe");
+	commands.RemoveRconCommand("Permissions.RemoveTribe");
+	commands.RemoveConsoleCommand("Permissions.RemoveTribeTimed");
+	commands.RemoveRconCommand("Permissions.RemoveTribeTimed");
+	commands.RemoveConsoleCommand("Permissions.AddTribeTimed");
+	commands.RemoveRconCommand("Permissions.AddTribeTimed");
+	commands.RemoveConsoleCommand("Permissions.TribeGroups");
+	commands.RemoveRconCommand("Permissions.TribeGroups");
+	commands.RemoveChatCommand("/groups");
+	pool.reset();
+	Permissions::database.reset();
 }
