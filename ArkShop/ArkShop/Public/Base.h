@@ -1,5 +1,6 @@
 #pragma once
 
+#include <bit>
 #include <API/ARK/Ark.h>
 #include <API/UE/Math/ColorList.h>
 #include <Tools.h>
