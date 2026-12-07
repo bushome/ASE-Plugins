@@ -146,7 +146,7 @@ namespace ArkShop::StoreSell
 				else
 				{
 					auto* replacement = inventory->AddItem(stack.snapshot.get(), false, false, true, nullptr, true,
-						true, false, character, true, true);
+						true, false, character, true);
 					if (!replacement)
 					{
 						auto* dropped = UPrimalInventoryComponent::StaticDropItem(character, stack.snapshot.get(),
