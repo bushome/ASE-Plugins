@@ -8,6 +8,49 @@
 #pragma comment(lib, "AtlasApi.lib")
 #endif
 
+#ifdef RCON_ARK
+namespace
+{
+	// FindNativeOffset is only exported by some AseApi builds, so it is looked up at run time. Without it the
+	// official API's GetAddress is used: it reports an unknown function as the module base and an unknown
+	// field as offset 0.
+	using FindNativeOffsetFn = bool (*)(const char*, intptr_t*);
+
+	FindNativeOffsetFn NativeFinder()
+	{
+		static const FindNativeOffsetFn finder = []() -> FindNativeOffsetFn
+		{
+			HMODULE api = nullptr;
+			const auto anchor = static_cast<LPVOID (*)(const std::string&)>(&GetAddress);
+			if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+					reinterpret_cast<LPCWSTR>(anchor), &api) || api == nullptr)
+				return nullptr;
+			return reinterpret_cast<FindNativeOffsetFn>(reinterpret_cast<void*>(
+				GetProcAddress(api, "?FindNativeOffset@@YA_NPEBDPEA_J@Z")));
+		}();
+		return finder;
+	}
+
+	bool HasNativeFunction(const char* name)
+	{
+		if (const FindNativeOffsetFn finder = NativeFinder())
+			return finder(name, nullptr);
+		const LPVOID address = GetAddress(std::string(name));
+		return address != nullptr && address != static_cast<LPVOID>(GetModuleHandleW(nullptr));
+	}
+
+	bool FieldOffsetOf(const char* name, intptr_t* offset)
+	{
+		if (const FindNativeOffsetFn finder = NativeFinder())
+			return finder(name, offset);
+		const auto found = static_cast<intptr_t>(GetAddress(nullptr, std::string(name)));
+		if (offset)
+			*offset = found;
+		return found != 0;
+	}
+}
+#endif
+
 void GiveItemNum(RCONClientConnection* rcon_connection, RCONPacket* rcon_packet, UWorld*)
 {
 	FString msg = rcon_packet->Body;
@@ -586,11 +629,11 @@ void GetTribeLog(RCONClientConnection* rcon_connection, RCONPacket* rcon_packet,
 
 #ifdef RCON_ARK
 		intptr_t log_offset = 0;
-		if (!FindNativeOffset("FTribeData.StaticStruct", nullptr) ||
-			!FindNativeOffset("UStruct.PropertiesSize", nullptr) || !FindNativeOffset("UStruct.MinAlignment", nullptr) ||
-			!FindNativeOffset("AShooterGameMode.GetOrLoadTribeData", nullptr) ||
-			!FindNativeOffset("FMemory.Malloc", nullptr) || !FindNativeOffset("FMemory.Free", nullptr) ||
-			!FindNativeOffset("FTribeData.TribeLog", &log_offset))
+		if (!HasNativeFunction("FTribeData.StaticStruct") ||
+			!FieldOffsetOf("UStruct.PropertiesSize", nullptr) || !FieldOffsetOf("UStruct.MinAlignment", nullptr) ||
+			!HasNativeFunction("AShooterGameMode.GetOrLoadTribeData") ||
+			!HasNativeFunction("FMemory.Malloc") || !HasNativeFunction("FMemory.Free") ||
+			!FieldOffsetOf("FTribeData.TribeLog", &log_offset))
 		{
 			SendRconReply(rcon_connection, rcon_packet->Id, "Tribe data is unavailable on this server build");
 			return;
