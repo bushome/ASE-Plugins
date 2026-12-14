@@ -16,6 +16,10 @@
 - New exported `RefundPoints`: a quiet add that reverts `TotalSpent`, used when a dino, kit or trade fails after the points were taken. Every blueprint is resolved, and commands formatted, before anything is spent.
 - After 3.06, a point transfer is atomic: both balances change or neither does. The exported `ArkShop_TransferPoints` gives the shop UI the same transfer.
 
+## Reproduction
+
+Full reproduction steps will be published here on 13 January 2027. Until then, the problem is described in general terms only, because every server still running the official build (ASE ArkShop 3.05) can be exploited by any player. The maintainers were notified on the original pull request.
+
 ## Testing
 
 35 in-game cases on MariaDB and then SQLite, including overflowing amounts, the amount limit, atomic spending, refunds and trades. All passed on 3.06. The atomic transfer after 3.06 still needs its rebuild and smoke test on the test server. See [TESTING.md](../../TESTING.md#arkshop).
