@@ -48,6 +48,10 @@ The projects find the server API by a relative path, so clone the AseApi line fo
 
 Both AseApi lines carry their `out_lib\ArkApi.lib`, so the API doesn't need building. For a pre-Aquatica server, clone `https://github.com/bushome/AseApi.git` instead. Then build `Permissions\Permissions.sln` (**Ark / x64**) and `ArkShop\ArkShop.sln` (**Release / x64**). The `ARK-Server-API` submodule listed in `.gitmodules` isn't used by these paths.
 
+## AI assistance
+
+The code reviews and the changes in this fork were done with the help of AI models: Claude Opus 5.5 and GPT 6.2 Sol. Every change is checked and tested on a test server before release; the results and the steps to check them yourself are in [docs/changes](docs/changes/README.md) and [TESTING.md](TESTING.md).
+
 ## Credits
 
 These plugins are published upstream by the `ArkServerApi` organization, and many descend from the original ASE plugins by Michidu. This fork builds on their work.
