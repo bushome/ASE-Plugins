@@ -16,6 +16,37 @@ namespace ArkShop::Kits
 {
 	DECLARE_HOOK(AShooterCharacter_AuthPostSpawnInit, void, AShooterCharacter*);
 
+	namespace
+	{
+		bool HasEntries(const nlohmann::json& kit_entry, const char* key)
+		{
+			const auto iter = kit_entry.find(key);
+			return iter != kit_entry.end() && iter->is_array() && !iter->empty();
+		}
+
+		/**
+		 * \brief True when a kit has no Items, Dinos or Commands, so buying or redeeming it would give nothing
+		 */
+		bool KitGivesNothing(const nlohmann::json& kit_entry)
+		{
+			return !HasEntries(kit_entry, "Items") && !HasEntries(kit_entry, "Dinos") && !HasEntries(kit_entry, "Commands");
+		}
+	}
+
+	void WarnEmptyKits()
+	{
+		const auto kits = config.find("Kits");
+		if (kits == config.end() || !kits->is_object())
+			return;
+
+		// Iterator loop: the json.hpp ArkShop builds with has no structured bindings for items()
+		for (auto iter = kits->begin(); iter != kits->end(); ++iter)
+		{
+			if (iter->is_object() && KitGivesNothing(*iter))
+				Log::GetLog()->warn("Kit '{}' has nothing to give (no Items, Dinos or Commands); buying and redeeming it give ConfigError", iter.key());
+		}
+	}
+
 	/**
 	 * \brief Returns kits info of specific player
 	 */
@@ -367,6 +398,14 @@ namespace ArkShop::Kits
 				return;
 			}
 
+			if (KitGivesNothing(kit_entry))
+			{
+				Log::GetLog()->error("({} {}) Kit '{}' has nothing to give (no Items, Dinos or Commands)", __FILE__, __FUNCTION__, kit_name_str);
+				if (should_log)
+					ArkApi::GetApiUtils().SendChatMessage(player_controller, GetText("Sender"), *ConfigErrorText());
+				return;
+			}
+
 			if (const int kit_amount = GetKitAmount(steam_id, kit_name);
 				kit_amount > 0 && ChangeKitAmount(kit_name, -1, steam_id))
 			{
@@ -601,6 +640,14 @@ namespace ArkShop::Kits
 				{
 					ArkApi::GetApiUtils().SendChatMessage(player_controller, GetText("Sender"),
 						*GetText("CantBuyKit"));
+					return;
+				}
+
+				// Refused before the points are taken
+				if (KitGivesNothing(kit_entry))
+				{
+					Log::GetLog()->error("({} {}) Kit '{}' has nothing to give (no Items, Dinos or Commands)", __FILE__, __FUNCTION__, kit_name_str);
+					ArkApi::GetApiUtils().SendChatMessage(player_controller, GetText("Sender"), *ConfigErrorText());
 					return;
 				}
 
