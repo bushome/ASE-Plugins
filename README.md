@@ -1,18 +1,37 @@
-# Ark Survival Evolved
+# ASE-Plugins
 
-This repository holds official and open-source plugins for ARK: Survival Evolved
+ArkShop, Permissions and other server plugins for **ARK: Survival Evolved**, maintained in this repository.
 
-Join the discord https://discord.gg/2uRNp99M9r
+This is an independently maintained fork of [ArkServerApi/ASE-Plugins](https://github.com/ArkServerApi/ASE-Plugins). It is not affiliated with the ArkServerApi team, and the changes in it are maintained here, separately from the upstream project. The plugins build against either maintained AseApi line and also load on the official AseApi:
 
+| ASE dedicated server build | API to build against |
+|---|---|
+| Aquatica (current Steam build) | [bushome/AseApi-Aquatica](https://github.com/bushome/AseApi-Aquatica) |
+| Pre-Aquatica (Steam `preaquatica` branch) | [bushome/AseApi](https://github.com/bushome/AseApi) |
 
-## About this fork
+The AseApi-Aquatica releases include this Permissions build.
 
-This is a maintained fork of [ArkServerApi/ASE-Plugins](https://github.com/ArkServerApi/ASE-Plugins) with fixes for **Permissions** and **ArkShop** on the current **Aquatica** build of the ARK: Survival Evolved server, built against the [AseApi fork](https://github.com/bushome/AseApi-Aquatica). Its releases include this Permissions build.
+## Changes
 
-- **Permissions 2.1 (fixed):** `RemoveGroup` crash, callback cache, sync failures, config load and MySQL safety, ported from the ASA fixes; MariaDB Connector/C 3.4.11, SQLite 3.54.1, SQLiteCpp 3.3.3. Database notes are in `Permissions/Configs/notes.txt`. Offered upstream as [#2](https://github.com/ArkServerApi/ASE-Plugins/pull/2).
-- **ArkShop 3.06:** points and purchase safety (64-bit amounts, `MaxAmountPerCommand`, atomic spending, refunds), crash protection, kit data safety, database fixes and library updates, and sell entries that give items (`Gives`) or run commands (`Commands`). All 35 in-game test cases passed; offered upstream as [#3](https://github.com/ArkServerApi/ASE-Plugins/pull/3).
+Each change has its own page in [docs/changes](docs/changes/README.md) with the problem, the change and the test results.
 
-Both bundle nlohmann/json 3.12.0 and build with Visual Studio 2026 (v145 toolset).
+### ArkShop 3.06
+
+- Amounts that overflowed are refused, `MaxAmountPerCommand` limit, points spent in one statement, refunds when delivery fails, atomic point transfers. [Details](docs/changes/arkshop-points-and-trades.md)
+- Commands, hooks and timers can't crash the server; safe reload; startup rolled back if it fails; SQLite duplicate player rows cleaned up with a backup; export ordinals pinned. [Details](docs/changes/arkshop-crash-protection-and-startup.md)
+- Unreadable kit data never saved over; MySQL errors logged and the connection retried; MariaDB Connector/C 3.4.11 and SQLite 3.54.1. [Details](docs/changes/arkshop-kit-data-and-database.md)
+- Gacha resource offset, item stats, store checks on `/buykit` and `/sell`, Discord posts, kit quality and experience amounts. [Details](docs/changes/arkshop-items-and-store.md)
+- Sell entries that give items (`Gives`) or run commands (`Commands`), rolled back if they can't complete. [Details](docs/changes/arkshop-sell-rewards.md)
+
+### Permissions 2.1
+
+- The ASA Permissions fixes, ported: `RemoveGroup` crash, sync failures, SQL escaping, callbacks, timed groups; `UseMysql` backend setting. [Details](docs/changes/permissions-fixes.md)
+
+### Repository
+
+- Plugin set and versions, retired plugins, API lines, C++20 build for ArkShop, ExtendedRcon on the official API. [Details](docs/changes/plugins-and-builds.md)
+
+Both ArkShop and Permissions bundle nlohmann/json 3.12.0 and build with Visual Studio 2026 (v145 toolset).
 
 ### Testing
 
@@ -20,11 +39,15 @@ How this fork is tested: the test procedure, the game and API builds, every plug
 
 ### Building
 
-The projects find the server API by a relative path, so clone the [AseApi fork](https://github.com/bushome/AseApi-Aquatica) **next to** this repository, as a folder named `ARK-Server-API` (the name the upstream projects use):
+The projects find the server API by a relative path, so clone the AseApi line for your server **next to** this repository, as a folder named `ARK-Server-API`:
 
 ```
 <any folder>\ARK-Server-API  git clone https://github.com/bushome/AseApi-Aquatica.git ARK-Server-API
 <any folder>\ASE-Plugins     this repository
 ```
 
-The AseApi fork carries its `out_lib\ArkApi.lib`, so the API doesn't need building. Then build `Permissions\Permissions.sln` (**Ark / x64**) and `ArkShop\ArkShop.sln` (**Release / x64**). The `ARK-Server-API` submodule listed in `.gitmodules` is upstream's and isn't used by these paths.
+Both AseApi lines carry their `out_lib\ArkApi.lib`, so the API doesn't need building. For a pre-Aquatica server, clone `https://github.com/bushome/AseApi.git` instead. Then build `Permissions\Permissions.sln` (**Ark / x64**) and `ArkShop\ArkShop.sln` (**Release / x64**). The `ARK-Server-API` submodule listed in `.gitmodules` isn't used by these paths.
+
+## Credits
+
+These plugins are published upstream by the `ArkServerApi` organization, and many descend from the original ASE plugins by Michidu. This fork builds on their work.

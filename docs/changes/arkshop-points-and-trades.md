@@ -1,0 +1,21 @@
+# ArkShop: amounts, points and trades
+
+**Plugin:** ArkShop (ASE) · **Category:** bug fixes (security) · **Since:** 3.06, trade and rollback changes after 3.06
+
+## Problems
+
+- Amounts typed by players in `/buy`, `/buykit` and `/sell` were multiplied in 32-bit and could wrap around, so a purchase could cost almost nothing and a sale could pay far too much.
+- Points were checked and spent in separate steps; a missing player row read as an uninitialised value; points could be taken for a purchase that then failed to deliver.
+- A trade could take the sender's points without crediting the receiver.
+
+## Change
+
+- Amounts are multiplied in 64-bit and refused if the result doesn't fit in an `int`. New `General.MaxAmountPerCommand` (default 1000) limits `/buy`, `/buykit` and `/sell` amounts, with the `AmountTooHigh` message.
+- Spending checks the balance in the same statement (MySQL and SQLite) and succeeds only if one row changed. `TotalSpent` is added after the spend and counted on SQLite too.
+- A missing player reads as 0 points.
+- New exported `RefundPoints`: a quiet add that reverts `TotalSpent`, used when a dino, kit or trade fails after the points were taken. Every blueprint is resolved, and commands formatted, before anything is spent.
+- After 3.06, a point transfer is atomic: both balances change or neither does. The exported `ArkShop_TransferPoints` gives the shop UI the same transfer.
+
+## Testing
+
+35 in-game cases on MariaDB and then SQLite, including overflowing amounts, the amount limit, atomic spending, refunds and trades. All passed on 3.06. The atomic transfer after 3.06 still needs its rebuild and smoke test on the test server. See [TESTING.md](../../TESTING.md#arkshop).

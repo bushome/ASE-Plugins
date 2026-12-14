@@ -1,10 +1,12 @@
 # Testing
 
-How the ArkShop and Permissions changes in this fork were tested. Updated 2 December 2026.
+How the ArkShop and Permissions changes in this fork were tested. Updated 13 December 2026. Changes made after ArkShop 3.06 and Permissions 2.1 still need their rebuild and smoke test; see [docs/changes](docs/changes/README.md).
 
-Every build runs on a separate ASE test server (Aquatica build) before it goes live, with the same mods and plugins as the live maps, including third-party plugins and a Tip4serv web store. The full environment (game build, API build, every plugin and its version) is in the AseApi fork's [TESTING.md](https://github.com/bushome/AseApi/blob/main/TESTING.md). ArkShop 3.06 and Permissions 2.1 run on all 8 live maps.
+Every build runs on a separate ASE test server (Aquatica build) before it goes live, with the same mods and plugins as the live maps, including third-party plugins and a Tip4serv web store. The full environment (game build, API build, every plugin and its version) is in [AseApi-Aquatica's TESTING.md](https://github.com/bushome/AseApi-Aquatica/blob/main/TESTING.md). ArkShop 3.06 and Permissions 2.1 run on all 8 live maps.
 
-## ArkShop 3.06 (upstream #3)
+## ArkShop
+
+ArkShop 3.06.
 
 35 cases, run on MariaDB first and then on SQLite. **All passed**, between 30 November and 2 December 2026.
 
@@ -43,9 +45,11 @@ Every build runs on a separate ASE test server (Aquatica build) before it goes l
 | 34 | Experience entry with `Amount` 2.5 | 2.5 XP added |
 | 35 | Build warnings | None of C4267, C4101, C4005, C4244 or C4305 from ArkShop's own files |
 
-Window tests (18) used the open-source ArkShopUI replacement (https://github.com/bushome/ArkShopUI), since the official ASE ArkShopUI does not load next to a locally built `ArkShop.dll`.
+Window tests (18) used [ArkShopUI](https://github.com/bushome/ArkShopUI).
 
-## Permissions 2.1 (upstream #2)
+## Permissions
+
+Permissions 2.1.
 
 Ported from the ASA fixes. Tested on the Aquatica test server on 1 December 2026, on both backends:
 
