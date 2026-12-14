@@ -482,15 +482,19 @@ public:
 				groups.Add(TimedGroup{ group, delayUntilSecs, ExpireAtSecs });
 			else
 			{
-				if (current_group->ExpireAtTime < std::time(nullptr))
+				const auto now = std::time(nullptr);
+				if (current_group->ExpireAtTime <= now)
 				{
 					current_group->ExpireAtTime = ExpireAtSecs;
 					current_group->DelayUntilTime = delayUntilSecs;
 				}
 				else
-					// Still active: extend by the active time only. secs counts from now and includes
-					// the delay, which doesn't apply to a group that is already running.
-					current_group->ExpireAtTime += (std::max)(secs - delaySecs, 0);
+				{
+					// Active: extend by the requested duration only (secs includes the delay). Still waiting to
+					// activate: keep the existing rule and add the full value.
+					const int extension = current_group->DelayUntilTime > now ? secs : (std::max)(secs - delaySecs, 0);
+					current_group->ExpireAtTime += extension;
+				}
 			}
 		}
 		else
@@ -756,15 +760,19 @@ public:
 				groups.Add(TimedGroup{ group, delayUntilSecs, ExpireAtSecs });
 			else
 			{
-				if (current_group->ExpireAtTime < std::time(nullptr))
+				const auto now = std::time(nullptr);
+				if (current_group->ExpireAtTime <= now)
 				{
 					current_group->ExpireAtTime = ExpireAtSecs;
 					current_group->DelayUntilTime = delayUntilSecs;
 				}
 				else
-					// Still active: extend by the active time only. secs counts from now and includes
-					// the delay, which doesn't apply to a group that is already running.
-					current_group->ExpireAtTime += (std::max)(secs - delaySecs, 0);
+				{
+					// Active: extend by the requested duration only (secs includes the delay). Still waiting to
+					// activate: keep the existing rule and add the full value.
+					const int extension = current_group->DelayUntilTime > now ? secs : (std::max)(secs - delaySecs, 0);
+					current_group->ExpireAtTime += extension;
+				}
 			}
 		}
 		else
