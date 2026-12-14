@@ -1,0 +1,116 @@
+name: Release
+
+# Builds ArkShop and Permissions against the AseApi fork (Aquatica) and publishes one zip
+# per plugin. Tag ArkShop-v<version> or Permissions-v<version> (matching the
+# Version in that plugin's PluginInfo.json) to publish that plugin's release;
+# "Run workflow" on the Actions tab builds both zips without publishing.
+
+on:
+  push:
+    tags: [ "ArkShop-v*", "Permissions-v*" ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  API_REPO: bushome/AseApi-Aquatica
+  API_REF: main  # headers with the official-API compatibility; the repo carries out_lib\ArkApi.lib
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      # Layout: plugins\ and ARK-Server-API\ side by side, so the projects'
+      # ..\..\..\ARK-Server-API paths resolve the same way as on a dev machine.
+      # The API repository carries out_lib\ArkApi.lib, so the API isn't built here.
+      - uses: actions/checkout@v6
+        with:
+          path: plugins
+
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ env.API_REPO }}
+          ref: ${{ env.API_REF }}
+          path: ARK-Server-API
+
+      - name: Which plugin
+        id: which
+        run: |
+          $ref = $env:GITHUB_REF_NAME
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            if ($ref -notmatch '^(ArkShop|Permissions)-v(.+)$') { throw "Unexpected tag $ref" }
+            $plugin = $Matches[1]; $version = $Matches[2]
+            $info = Get-Content "plugins/$plugin/Configs/PluginInfo.json" -Raw | ConvertFrom-Json
+            if ("$($info.Version)" -ne $version) { throw "Tag $ref does not match $plugin's PluginInfo.json Version $($info.Version)" }
+            "plugins=$plugin" >> $env:GITHUB_OUTPUT
+            "name=$plugin $version" >> $env:GITHUB_OUTPUT
+          } else {
+            "plugins=ArkShop,Permissions" >> $env:GITHUB_OUTPUT
+          }
+
+      - uses: microsoft/setup-msbuild@v3
+
+      # Permissions is always built, so its import library is current for other plugins.
+      - name: Build Permissions
+        run: msbuild plugins/Permissions/Permissions.sln /m /p:Configuration=Ark /p:Platform=x64
+
+      - name: Build ArkShop
+        if: contains(steps.which.outputs.plugins, 'ArkShop')
+        run: msbuild plugins/ArkShop/ArkShop.sln /m /p:Configuration=Release /p:Platform=x64
+
+      - name: Package
+        id: package
+        run: |
+          $zips = @()
+          foreach ($plugin in '${{ steps.which.outputs.plugins }}'.Split(',')) {
+            $info = Get-Content "plugins/$plugin/Configs/PluginInfo.json" -Raw | ConvertFrom-Json
+            $stage = "stage/$plugin"
+            $dir = "$stage/$plugin"
+            New-Item -ItemType Directory -Force $dir | Out-Null
+
+            switch ($plugin) {
+              'Permissions' {
+                $out = 'plugins/Permissions/x64/Ark'
+                Copy-Item "$out/Permissions.dll", "$out/Permissions.pdb" $dir
+                $dev = "$stage/ONLY FOR DEVELOPERS"
+                New-Item -ItemType Directory -Force $dev | Out-Null
+                Copy-Item plugins/Permissions/out_lib/Permissions.lib $dev
+              }
+              'ArkShop' {
+                $out = 'plugins/ArkShop/x64/Release'
+                Copy-Item "$out/ArkShop.dll", "$out/ArkShop.pdb" $dir
+              }
+            }
+            Get-ChildItem "plugins/$plugin/Configs" -File | Copy-Item -Destination $dir
+
+            $zip = "$plugin-$($info.Version).zip"
+            Compress-Archive -Path "$stage/*" -DestinationPath $zip
+            $zips += $zip
+            Get-ChildItem -Recurse $stage | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 200
+          }
+          "files<<EOF" >> $env:GITHUB_OUTPUT
+          $zips >> $env:GITHUB_OUTPUT
+          "EOF" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: plugins
+          path: ${{ steps.package.outputs.files }}
+
+      - name: Release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ${{ steps.which.outputs.name }}
+          body: |
+            For ARK: Survival Evolved. Built against AseApi ${{ env.API_REF }} (https://github.com/bushome/AseApi-Aquatica); also loads on the official AseApi 3.56 and the pre-Aquatica fork.
+
+            Install: copy the plugin's folder from the zip into `ShooterGame\Binaries\Win64\ArkApi\Plugins`, keeping your own `config.json`. The `ONLY FOR DEVELOPERS` folder (Permissions) holds `Permissions.lib` for building other plugins; don't put it in `Plugins`, or the API will try to load it as a plugin.
+
+            See the [change pages](https://github.com/bushome/ASE-Plugins/blob/master/docs/changes/README.md) for what changed.
+          files: ${{ steps.package.outputs.files }}
