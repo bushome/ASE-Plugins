@@ -6,5 +6,6 @@
   "MysqlDB":"arkdb",
   "MysqlPort":3306,
   "DbPathOverride":"",
+  "SqliteFastCommits":false,
   "ClusterSyncTime": 60
 }

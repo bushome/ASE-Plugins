@@ -1003,6 +1003,17 @@ namespace Permissions
 		return legacy_mysql;
 	}
 
+	// SqliteFastCommits: optional, default false (synchronous=FULL). Must be a boolean if present.
+	bool SqliteFastCommits(const nlohmann::json& settings)
+	{
+		const auto fast = settings.find("SqliteFastCommits");
+		if (fast == settings.end())
+			return false;
+		if (!fast->is_boolean())
+			throw std::runtime_error("config.json: SqliteFastCommits must be true or false");
+		return fast->get<bool>();
+	}
+
 	void Load()
 	{
 		Log::Get().Init("Permission");
@@ -1028,7 +1039,7 @@ namespace Permissions
 		}
 		else
 		{
-			database = std::make_unique<SqlLite>(config.value("DbPathOverride", ""));
+			database = std::make_unique<SqlLite>(config.value("DbPathOverride", ""), SqliteFastCommits(config));
 		}
 
 		database->Init();
