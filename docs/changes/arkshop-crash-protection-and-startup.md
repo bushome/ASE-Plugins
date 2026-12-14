@@ -18,6 +18,17 @@
 - After 3.06, startup runs from `Plugin_Init` and is rolled back if it fails part-way: everything already registered is removed and the plugin doesn't load, with the reason in the log. Before the shop starts, SQLite player records are checked: identical duplicate rows are removed after a backup copy of the database is written next to it (`.before-dedupe`), and conflicting duplicates stop the plugin with the backup path in the log.
 - Export ordinals are pinned in `ArkShop.def` to the order of the official release (1–18), with `RefundPoints` at 19, `ArkShop_TransferPoints` at 20 and `Plugin_Init` at 21.
 
+## How to verify it yourself
+
+Run on a test server, never live, with a copy of your database or a fresh one. Our runs used the ASE dedicated server, Aquatica build (`version.txt` 358.24); the steps hold on any build where the functions involved are unchanged. The case numbers refer to the table in [TESTING.md](../../TESTING.md#arkshop), which lists what each case should show.
+
+- Rename `ArkShop/config.json` and start: the server starts (case 2). Official 3.05: the plugin throws while loading.
+- Add a syntax error and run `ArkShop.Reload`: the old config keeps working (case 3).
+- `ItemsPerPage: 0`: the list shows 20 per page (case 4).
+- Remove the `TimedPointsReward` section and log in: no crash (case 5).
+- SQLite with a duplicate player row added by hand: removed at startup, with a `.before-dedupe` backup next to the database (case 26).
+- `dumpbin /exports ArkShop.dll`: 1–18 in the official order, then `RefundPoints` 19, `ArkShop_TransferPoints` 20, `Plugin_Init` 21.
+
 ## Testing
 
 3.06: covered by the 35 in-game cases, including reload with a syntax error, boot with a missing config and the SQLite duplicate-row clean-up with its backup. The startup rework after 3.06 still needs its rebuild and smoke test on the test server. See [TESTING.md](../../TESTING.md#arkshop).

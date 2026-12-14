@@ -20,6 +20,15 @@
 
 Full reproduction steps will be published here on 13 January 2027. Until then, the problem is described in general terms only, because every server still running the official build (ASE ArkShop 3.05) can be exploited by any player. The maintainers were notified on the original pull request.
 
+## How to verify it yourself
+
+Run on a test server, never live, with a copy of your database or a fresh one. Our runs used the ASE dedicated server, Aquatica build (`version.txt` 358.24); the steps hold on any build where the functions involved are unchanged. The case numbers refer to the table in [TESTING.md](../../TESTING.md#arkshop), which lists what each case should show.
+
+- Amount limit: `/buy <item> 1001` is refused with AmountTooHigh; `/buy <item> 2` then costs twice the price (case 8).
+- Not enough points for `/buy`, `/buykit` or `/trade`: nothing changes (case 10).
+- A dino purchase with a misspelled blueprint refunds the points (case 16).
+- `/trade` to an online player, and a shop-window trade to an offline player (cases 17, 18).
+
 ## Testing
 
 35 in-game cases on MariaDB and then SQLite, including overflowing amounts, the amount limit, atomic spending, refunds and trades. All passed on 3.06. The atomic transfer after 3.06 still needs its rebuild and smoke test on the test server. See [TESTING.md](../../TESTING.md#arkshop).

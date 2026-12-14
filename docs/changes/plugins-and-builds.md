@@ -38,6 +38,11 @@ Built against either line, ArkShop and Permissions need only the exports the off
 - ArkShop builds as C++20, which the current AseApi headers need, and its sold-item restore uses the 10-argument `AddItem` that every AseApi build has.
 - nlohmann/json 3.12.0; build warnings cleared.
 
+## How to verify it yourself
+
+- Build ArkShop or Permissions against either AseApi line, then run `tests/Check-OfficialImports.ps1` from the [AseApi-Aquatica](https://github.com/bushome/AseApi-Aquatica/tree/main/tests) or [AseApi](https://github.com/bushome/AseApi/tree/main/tests) repository on the DLL: every import is in the official 3.56 export list.
+- Put the DLL on a server running the official AseApi 3.56: it loads.
+
 ## Testing
 
 ArkShop and Permissions built against the pre-Aquatica line need 12 and 8 API imports, all present in the official AseApi, and loaded on a pre-Aquatica server running the official API. See [TESTING.md](../../TESTING.md).

@@ -9,6 +9,15 @@
 - **Kits:** kit amounts add in 64-bit and clamp instead of wrapping; kit `Quality` and experience amounts are no longer cut to whole numbers.
 - The sell list text is UTF-8 decoded like the shop list; shop and kit lookups no longer copy the whole config section on every command.
 
+## How to verify it yourself
+
+Run on a test server, never live, with a copy of your database or a fresh one. Our runs used the ASE dedicated server, Aquatica build (`version.txt` 358.24); the steps hold on any build where the functions involved are unchanged. The case numbers refer to the table in [TESTING.md](../../TESTING.md#arkshop), which lists what each case should show.
+
+- A Gacha with `GachaResources`: spawns without a crash (case 23).
+- Store closed, or the player unconscious or handcuffed: `/buykit` and `/sell` do nothing, like `/buy` (case 21).
+- Discord on, kit named `Bob"s`: the post arrives with the name intact (case 22).
+- Kit items with `Quality` 2.5 and an experience entry with `Amount` 2.5 (cases 33, 34).
+
 ## Testing
 
 Covered by the 35 in-game cases, including a Gacha purchase. See [TESTING.md](../../TESTING.md#arkshop).

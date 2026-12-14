@@ -17,6 +17,15 @@ After 2.1:
 
 Libraries: MariaDB Connector/C 3.4.11, SQLite 3.54.1, SQLiteCpp. Database notes, including the TLS requirement for MySQL 8 and MariaDB 11.4 and later, are in `Permissions/Configs/notes.txt`.
 
+## How to verify it yourself
+
+Run on a test server. The steps are the same as for the ASA Permissions; see [the ASA pages](https://github.com/bushome/ASA-Plugins/blob/master/docs/changes/README.md#permissions), using SteamIDs in place of EOS IDs. In short:
+
+- On SQLite: `Permissions.AddGroup ZTest`, then `Permissions.RemoveGroup ZTest`. Official: crash. Fork: removed.
+- `Permissions.AddGroup O'Test` on MySQL works.
+- Rename `Permissions/config.json` and start: Permissions logs the error and doesn't load.
+- Set both `"UseMysql"` and an old `"Database"` setting that disagree: startup fails with an error naming both.
+
 ## Testing
 
 On the Aquatica test server, on both backends: MySQL boot, `AddGroup`, `AddTimed`, `Add`, `Remove`, `PlayerGroups`, groups kept across a restart; SQLite (fresh file) admin auto-add, timed-group extension, expiry and delayed activation, tribe groups, restart. All passed on 2.1. The changes after 2.1 still need their rebuild and smoke test on the test server. See [TESTING.md](../../TESTING.md#permissions).
