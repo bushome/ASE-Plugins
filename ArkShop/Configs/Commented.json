@@ -211,20 +211,17 @@
       "Level": 150,
       "Price": 1,
       "Blueprint": "Blueprint'/Game/Extinction/Dinos/Gacha/Gacha_Character_BP.Gacha_Character_BP'",
-      "GachaResources": { //Only need this section on Gacha's if you want to change their resources (can put upto 6 entries)
-        //Normally Gacha'a can only have 1 Very Rare or Rare resource, 2 uncommon resources and 3 common resources
-        //You should make the entries in decending order like the example here
-        //very rare:60 (element dust only normally)
-        //rare:10 (black pearl etc)
-        //uncommon:20
-        //common:40
-        "Blueprint'/Game/Extinction/CoreBlueprints/Resources/PrimalItemResource_ElementDust.PrimalItemResource_ElementDust'": 60, //"rare resource bp" : qty
-        "Blueprint'/Game/PrimalEarth/CoreBlueprints/Resources/PrimalItemResource_Silicon.PrimalItemResource_Silicon'": 20, //"uncommon resource bp" : qty
-        "Blueprint'/Game/PrimalEarth/CoreBlueprints/Resources/PrimalItemResource_Crystal.PrimalItemResource_Crystal'": 20, //"uncommon resource bp" : qty
-        "Blueprint'/Game/Extinction/CoreBlueprints/Resources/PrimalItemResource_CorruptedWood.PrimalItemResource_CorruptedWood'": 40, //"common resource bp" : qty
-        "Blueprint'/Game/PrimalEarth/CoreBlueprints/Resources/PrimalItemResource_Thatch.PrimalItemResource_Thatch'": 40, //"common resource bp" : qty
-        "Blueprint'/Game/ScorchedEarth/CoreBlueprints/Resources/PrimalItemResource_RawSalt.PrimalItemResource_RawSalt'": 40 //"common resource bp" : qty
-      }
+      "GachaResources": [ //Only needed if you want to change a Gacha's resources (up to 6 entries, one per resource slot)
+        //Entries fill the Gacha's slots in the order written: slot 1 is its very rare/rare resource, then 2 uncommon, then 3 common
+        //Normal quantities: very rare 60 (element dust), rare 10 (black pearl etc), uncommon 20, common 40
+        //The older form {"blueprint": quantity, ...} still works, but fills the slots in alphabetical order of the blueprint paths
+        { "Blueprint": "Blueprint'/Game/Extinction/CoreBlueprints/Resources/PrimalItemResource_ElementDust.PrimalItemResource_ElementDust'", "Quantity": 60 }, //rare
+        { "Blueprint": "Blueprint'/Game/PrimalEarth/CoreBlueprints/Resources/PrimalItemResource_Silicon.PrimalItemResource_Silicon'", "Quantity": 20 }, //uncommon
+        { "Blueprint": "Blueprint'/Game/PrimalEarth/CoreBlueprints/Resources/PrimalItemResource_Crystal.PrimalItemResource_Crystal'", "Quantity": 20 }, //uncommon
+        { "Blueprint": "Blueprint'/Game/Extinction/CoreBlueprints/Resources/PrimalItemResource_CorruptedWood.PrimalItemResource_CorruptedWood'", "Quantity": 40 }, //common
+        { "Blueprint": "Blueprint'/Game/PrimalEarth/CoreBlueprints/Resources/PrimalItemResource_Thatch.PrimalItemResource_Thatch'", "Quantity": 40 }, //common
+        { "Blueprint": "Blueprint'/Game/ScorchedEarth/CoreBlueprints/Resources/PrimalItemResource_RawSalt.PrimalItemResource_RawSalt'", "Quantity": 40 } //common
+      ]
     },
     "ingots100": {
       "Type": "item",

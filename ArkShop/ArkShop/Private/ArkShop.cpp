@@ -482,10 +482,20 @@ bool HandleStryder(APrimalDinoCharacter* dino, int stryderhead, int stryderchest
 	return true;
 }
 
+// GachaResources replaces the Gacha's resource slots in order: slot 1 is its rare resource, then the
+// uncommon and common ones. Two forms are accepted:
+//   array (recommended): [ { "Blueprint": "...", "Quantity": 60 }, ... ] fills the slots in the order written
+//   object (older form): { "Blueprint'...'": 60, ... } fills them in alphabetical order of the blueprint paths,
+//                        because the config parser keeps object keys sorted
 void HandleGacha(APrimalDinoCharacter* dino, nlohmann::json resourceOverrides)
 {
-	if (resourceOverrides.empty())
+	if (resourceOverrides.is_null() || resourceOverrides.empty() || resourceOverrides == "")
 		return;
+	if (!resourceOverrides.is_array() && !resourceOverrides.is_object())
+	{
+		Log::GetLog()->error("({} {}) Ignoring GachaResources: expected a list of {{\"Blueprint\", \"Quantity\"}} entries", __FILE__, __FUNCTION__);
+		return;
+	}
 
 	struct Gacha_ResourceStruct
 	{
@@ -493,20 +503,71 @@ void HandleGacha(APrimalDinoCharacter* dino, nlohmann::json resourceOverrides)
 		float BaseQuantity;
 	};
 
-	TArray<Gacha_ResourceStruct> overrides;
-	for (auto Iter = resourceOverrides.begin(); Iter != resourceOverrides.end(); ++Iter)
+	struct Entry
 	{
-		// Runs after the points were taken: skip a bad entry instead of throwing or writing a null class
-		FString resource_blueprint(Iter.key());
-		UClass* resource_class = UVictoryCore::BPLoadClass(&resource_blueprint);
-		if (resource_class == nullptr || !Iter.value().is_number())
+		std::string label;     // for log lines
+		std::string blueprint;
+		const nlohmann::json* quantity;
+	};
+
+	std::vector<Entry> entries;
+	if (resourceOverrides.is_array())
+	{
+		int position = 0;
+		for (const auto& item : resourceOverrides)
 		{
-			Log::GetLog()->error("({} {}) Skipping GachaResources entry {}: blueprint can't be loaded or amount isn't a number",
-				__FILE__, __FUNCTION__, Iter.key());
+			++position;
+			const std::string label = "#" + std::to_string(position);
+			if (!item.is_object())
+			{
+				Log::GetLog()->error("({} {}) Skipping GachaResources entry {}: expected {{\"Blueprint\", \"Quantity\"}}", __FILE__, __FUNCTION__, label);
+				continue;
+			}
+			const auto blueprint = item.find("Blueprint");
+			const auto quantity = item.find("Quantity");
+			if (blueprint == item.end() || !blueprint->is_string() || quantity == item.end())
+			{
+				Log::GetLog()->error("({} {}) Skipping GachaResources entry {}: needs a Blueprint string and a Quantity", __FILE__, __FUNCTION__, label);
+				continue;
+			}
+			entries.push_back(Entry{ label + " " + blueprint->get<std::string>(), blueprint->get<std::string>(), &*quantity });
+		}
+	}
+	else
+	{
+		for (auto Iter = resourceOverrides.begin(); Iter != resourceOverrides.end(); ++Iter)
+			entries.push_back(Entry{ Iter.key(), Iter.key(), &Iter.value() });
+	}
+
+	TArray<Gacha_ResourceStruct> overrides;
+	for (const auto& entry : entries)
+	{
+		// This runs after payment. Skip invalid quantities and classes before updating the dino's resource list.
+		if (!entry.quantity->is_number())
+		{
+			Log::GetLog()->error("({} {}) Skipping GachaResources entry {}: amount must be a number",
+				__FILE__, __FUNCTION__, entry.label);
 			continue;
 		}
 
-		overrides.Emplace(Gacha_ResourceStruct{ resource_class, Iter.value().get<float>() });
+		const double amount = entry.quantity->get<double>();
+		if (!(amount >= (std::numeric_limits<float>::lowest)() && amount <= (std::numeric_limits<float>::max)()))
+		{
+			Log::GetLog()->error("({} {}) Skipping GachaResources entry {}: amount is outside the finite float range",
+				__FILE__, __FUNCTION__, entry.label);
+			continue;
+		}
+
+		FString resource(entry.blueprint.c_str());
+		UClass* resource_class = UVictoryCore::BPLoadClass(&resource);
+		if (resource_class == nullptr)
+		{
+			Log::GetLog()->error("({} {}) Skipping GachaResources entry {}: blueprint could not be loaded",
+				__FILE__, __FUNCTION__, entry.label);
+			continue;
+		}
+
+		overrides.Emplace(Gacha_ResourceStruct{ resource_class, static_cast<float>(amount) });
 	}
 
 	UProperty* resourceProduction = dino->FindProperty(FName("ResourceProduction", EFindName::FNAME_Find));
@@ -517,6 +578,10 @@ void HandleGacha(APrimalDinoCharacter* dino, nlohmann::json resourceOverrides)
 			auto* currentList = reinterpret_cast<TArray<Gacha_ResourceStruct>*>(reinterpret_cast<char*>(dino) + resourceProduction->Offset_InternalField());
 			if (currentList)
 			{
+				if (overrides.Num() > currentList->Num())
+					Log::GetLog()->warn("({} {}) GachaResources has {} valid entries but this Gacha has {} resource slots; the extra entries are ignored",
+						__FILE__, __FUNCTION__, overrides.Num(), currentList->Num());
+
 				int counter = 0;
 				for (auto Iter = currentList->CreateIterator(); Iter; ++Iter)
 				{
