@@ -13,7 +13,7 @@ Ported from the [ASA Permissions fixes](https://github.com/bushome/ASA-Plugins/b
 After 2.1:
 
 - The backend is chosen with `"UseMysql": true` or `false`. Older configs with `"Database": "mysql"` or `"sqlite"` still work; startup fails with a clear error if both settings are present and disagree.
-- Startup needs a readable, valid `config.json`; if it can't be read, the reason is logged and Permissions doesn't load.
+- Startup needs a readable, valid `config.json`; if it can't be read, the reason is logged and Permissions doesn't load. This is deliberate: on defaults, Permissions would open a fresh local SQLite database, so players on that map would lose their groups and any group changes would be written where the rest of the cluster never sees them.
 
 Libraries: MariaDB Connector/C 3.4.11, SQLite 3.54.1, SQLiteCpp. Database notes, including the TLS requirement for MySQL 8 and MariaDB 11.4 and later, are in `Permissions/Configs/notes.txt`.
 
