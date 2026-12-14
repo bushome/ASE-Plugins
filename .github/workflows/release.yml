@@ -3,12 +3,18 @@ name: Release
 # Builds ArkShop and Permissions against the AseApi fork (Aquatica) and publishes one zip
 # per plugin. Tag ArkShop-v<version> or Permissions-v<version> (matching the
 # Version in that plugin's PluginInfo.json) to publish that plugin's release;
-# "Run workflow" on the Actions tab builds both zips without publishing.
+# "Run workflow" on the Actions tab builds the chosen plugin and creates a draft
+# release for <Plugin>-v<version> (published, and the tag created, when you publish it).
 
 on:
   push:
     tags: [ "ArkShop-v*", "Permissions-v*" ]
   workflow_dispatch:
+    inputs:
+      plugin:
+        description: Plugin to build as a draft release
+        type: choice
+        options: [ ArkShop, Permissions ]
 
 permissions:
   contents: write
@@ -47,11 +53,14 @@ jobs:
             $plugin = $Matches[1]; $version = $Matches[2]
             $info = Get-Content "plugins/$plugin/Configs/PluginInfo.json" -Raw | ConvertFrom-Json
             if ("$($info.Version)" -ne $version) { throw "Tag $ref does not match $plugin's PluginInfo.json Version $($info.Version)" }
-            "plugins=$plugin" >> $env:GITHUB_OUTPUT
-            "name=$plugin $version" >> $env:GITHUB_OUTPUT
           } else {
-            "plugins=ArkShop,Permissions" >> $env:GITHUB_OUTPUT
+            $plugin = '${{ inputs.plugin }}'
+            $info = Get-Content "plugins/$plugin/Configs/PluginInfo.json" -Raw | ConvertFrom-Json
+            $version = "$($info.Version)"
           }
+          "plugins=$plugin" >> $env:GITHUB_OUTPUT
+          "name=$plugin $version" >> $env:GITHUB_OUTPUT
+          "tag=$plugin-v$version" >> $env:GITHUB_OUTPUT
 
       - uses: microsoft/setup-msbuild@v3
 
@@ -97,15 +106,13 @@ jobs:
           $zips >> $env:GITHUB_OUTPUT
           "EOF" >> $env:GITHUB_OUTPUT
 
-      - uses: actions/upload-artifact@v6
-        with:
-          name: plugins
-          path: ${{ steps.package.outputs.files }}
 
-      - name: Release
-        if: github.ref_type == 'tag'
+      - name: Release (draft when run by hand)
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.which.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          draft: ${{ github.ref_type != 'tag' }}
           name: ${{ steps.which.outputs.name }}
           body: |
             For ARK: Survival Evolved. Built against AseApi ${{ env.API_REF }} (https://github.com/bushome/AseApi-Aquatica); also loads on the official AseApi 3.56 and the pre-Aquatica fork.
