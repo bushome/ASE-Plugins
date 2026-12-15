@@ -29,7 +29,7 @@ Each change has its own page in [docs/changes](docs/changes/README.md) with the 
 
 ### Repository
 
-- Plugin set and versions, retired plugins, API lines, C++20 build for ArkShop, ExtendedRcon on the official API. [Details](docs/changes/plugins-and-builds.md)
+- Plugin set and versions, retired plugins, API lines, C++20 builds for every plugin, ExtendedRcon on the official API. [Details](docs/changes/plugins-and-builds.md)
 
 Both ArkShop and Permissions bundle nlohmann/json 3.12.0 and build with Visual Studio 2026 (v145 toolset).
 

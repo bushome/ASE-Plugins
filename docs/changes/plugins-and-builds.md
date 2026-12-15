@@ -19,7 +19,7 @@
 
 Retired from this repository, because the base game's settings already cover them or maintained open-source alternatives exist: AllEngrams, AlternativeCommands, AntiFlyerCarry, AtlasShop, DinoColors, NoCollision, PluginCrashManager, ShopRewards, TribeMotd, UnicodeRcon.
 
-ExtendedRcon looks up its tribe-log functions at run time, so it builds and runs on the official AseApi too. SafeZone 3.46 has not been built and tested in this repository yet.
+ExtendedRcon looks up its tribe-log functions at run time, so it builds and runs on the official AseApi too. SafeZone 3.46 builds in this repository but has not been tested on a server yet.
 
 ## API lines
 
@@ -35,7 +35,8 @@ Built against either line, ArkShop and Permissions need only the exports the off
 ## Build
 
 - Visual Studio 2026 (v145 toolset).
-- ArkShop builds as C++20, which the current AseApi headers need, and its sold-item restore uses the 10-argument `AddItem` that every AseApi build has.
+- Every plugin builds as C++20, which the current AseApi headers need. ArkShop moved first; the other nine followed on 15 December 2026 and build cleanly. ArkHomes now holds its config in `std::atomic<std::shared_ptr>`, because the `std::atomic_load`/`atomic_store` overloads for `shared_ptr` are deprecated in C++20.
+- ArkShop's sold-item restore uses the 10-argument `AddItem` that every AseApi build has.
 - nlohmann/json 3.12.0; build warnings cleared.
 
 ## How to verify it yourself
