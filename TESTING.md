@@ -1,6 +1,6 @@
 # Testing
 
-How the ArkShop and Permissions changes in this fork were tested. Updated 13 December 2026. Changes made after ArkShop 3.06 and Permissions 2.1 still need their rebuild and smoke test; see [docs/changes](docs/changes/README.md).
+How the ArkShop and Permissions changes in this fork were tested. Updated 15 December 2026. Changes made after ArkShop 3.06 and Permissions 2.1 still need their rebuild and smoke test; see [docs/changes](docs/changes/README.md).
 
 Every build runs on a separate ASE test server (Aquatica build) before it goes live, with the same mods and plugins as the live maps, including third-party plugins and a Tip4serv web store. The full environment (game build, API build, every plugin and its version) is in [AseApi-Aquatica's TESTING.md](https://github.com/bushome/AseApi-Aquatica/blob/main/TESTING.md). ArkShop 3.06 and Permissions 2.1 run on all 8 live maps.
 
@@ -57,6 +57,10 @@ Ported from the ASA fixes. Tested on the Aquatica test server on 1 December 2026
 - **SQLite (fresh file):** admin auto-add; timed-group extension, expiry and delayed activation; tribe groups; restart.
 
 All passed.
+
+## C++20 builds
+
+On 15 December 2026 all ten plugins (AdminsPermissions, ArkAdvert, ArkHomes, ArkShop, CustomChat, ExtendedRcon, Permissions, PersonalOwnership, SafeZone and StructuresLimit) were rebuilt as C++20 and installed together on the Aquatica test server. All ten loaded at boot without errors. This was a boot test only: the functional cases above have not yet been rerun on the C++20 builds, and SafeZone has no functional tests yet.
 
 ## Not covered
 
