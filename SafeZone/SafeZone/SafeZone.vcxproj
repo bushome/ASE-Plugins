@@ -65,7 +65,7 @@
       <PreprocessorDefinitions>NDEBUG;SAFEZONE_EXPORTS;_WINDOWS;_USRDLL;ZONE_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <AdditionalIncludeDirectories>$(ProjectDir)..\..\..\ARK-Server-API\version\Core\Public;$(ProjectDir)..\..\Permissions\Permissions\Public;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <LanguageStandard>stdcpp17</LanguageStandard>
+      <LanguageStandard>stdcpp20</LanguageStandard>
       <ExceptionHandling>SyncCThrow</ExceptionHandling>
     </ClCompile>
     <Link>
