@@ -622,11 +622,11 @@ bool ArkShop::GiveDino(AShooterPlayerController* player_controller, int level, b
 				dino->bIsFemale() = true;
 		}
 
-		if (!PreventCryo && ArkShop::config["General"].value("GiveDinosInCryopods", false))
+		if (!PreventCryo && ArkShop::ConfigSection(ArkShop::config, "General").value("GiveDinosInCryopods", false))
 		{
-			bool Modded = config["General"].value("UseSoulTraps", false);
+			bool Modded = ArkShop::ConfigSection(ArkShop::config, "General").value("UseSoulTraps", false);
 
-			FString cryo = FString(ArkShop::config["General"].value("CryoItemPath", "Blueprint'/Game/Extinction/CoreBlueprints/Weapons/PrimalItem_WeaponEmptyCryopod.PrimalItem_WeaponEmptyCryopod'"));
+			FString cryo = FString(ArkShop::ConfigSection(ArkShop::config, "General").value("CryoItemPath", "Blueprint'/Game/Extinction/CoreBlueprints/Weapons/PrimalItem_WeaponEmptyCryopod.PrimalItem_WeaponEmptyCryopod'"));
 			if (Modded)
 				cryo = FString("Blueprint'/Game/Mods/DinoStorage2/SoulTrap_DS.SoulTrap_DS'");
 			if (cryo.IsEmpty())
@@ -636,7 +636,7 @@ bool ArkShop::GiveDino(AShooterPlayerController* player_controller, int level, b
 			UPrimalItem* item = UPrimalItem::AddNewItem(cryo_class, nullptr, false, false, 0, false, 0, false, 0, false, nullptr, 0, false, false);
 			if (item)
 			{
-				if (ArkShop::config["General"].value("CryoLimitedTime", false) && !Modded)
+				if (ArkShop::ConfigSection(ArkShop::config, "General").value("CryoLimitedTime", false) && !Modded)
 					item->AddItemDurability((item->ItemDurabilityField() - 3600) * -1);
 
 				if (Modded)
@@ -681,7 +681,7 @@ bool ArkShop::ShouldPreventStoreUse(AShooterPlayerController* player_controller)
 		AShooterCharacter* character = player_controller->GetPlayerCharacter();
 
 		//Noglin Buff Cache Controlling Player
-		if (config["General"].value("PreventUseNoglin", true) && !NoglinBuffClass)
+		if (ArkShop::ConfigSection(ArkShop::config, "General").value("PreventUseNoglin", true) && !NoglinBuffClass)
 		{
 			try
 			{
@@ -695,7 +695,7 @@ bool ArkShop::ShouldPreventStoreUse(AShooterPlayerController* player_controller)
 		}
 
 		//Noglin Buff Cache Controlled Player
-		if (config["General"].value("PreventUseNoglin", true) && !NoglinBuffClass2)
+		if (ArkShop::ConfigSection(ArkShop::config, "General").value("PreventUseNoglin", true) && !NoglinBuffClass2)
 		{
 			try
 			{
@@ -709,7 +709,7 @@ bool ArkShop::ShouldPreventStoreUse(AShooterPlayerController* player_controller)
 		}
 
 		//Noglin Buff Cache Controlled Dino
-		if (config["General"].value("PreventUseNoglin", true) && !NoglinBuffClass3)
+		if (ArkShop::ConfigSection(ArkShop::config, "General").value("PreventUseNoglin", true) && !NoglinBuffClass3)
 		{
 			try
 			{
@@ -723,16 +723,16 @@ bool ArkShop::ShouldPreventStoreUse(AShooterPlayerController* player_controller)
 		}
 
 		// A class that didn't load stays null: don't ask HasBuff about nullptr
-		if (!preventBuying && config["General"].value("PreventUseNoglin", true) &&
+		if (!preventBuying && ArkShop::ConfigSection(ArkShop::config, "General").value("PreventUseNoglin", true) &&
 			((NoglinBuffClass && character->HasBuff(NoglinBuffClass, true)) ||
 				(NoglinBuffClass2 && character->HasBuff(NoglinBuffClass2, true)) ||
 				(NoglinBuffClass3 && character->HasBuff(NoglinBuffClass3, true))))
 			preventBuying = true;
 
-		if (!preventBuying && config["General"].value("PreventUseUnconscious", true) && !character->IsConscious())
+		if (!preventBuying && ArkShop::ConfigSection(ArkShop::config, "General").value("PreventUseUnconscious", true) && !character->IsConscious())
 			preventBuying = true;
 
-		if (!preventBuying && config["General"].value("PreventUseHandcuffed", true) && character->CurrentWeaponField() && character->CurrentWeaponField()->AssociatedPrimalItemField())
+		if (!preventBuying && ArkShop::ConfigSection(ArkShop::config, "General").value("PreventUseHandcuffed", true) && character->CurrentWeaponField() && character->CurrentWeaponField()->AssociatedPrimalItemField())
 		{
 			FString WeaponName;
 			character->CurrentWeaponField()->AssociatedPrimalItemField()->GetItemName(&WeaponName, false, true, nullptr);
@@ -740,7 +740,7 @@ bool ArkShop::ShouldPreventStoreUse(AShooterPlayerController* player_controller)
 				preventBuying = true;
 		}
 
-		if (!preventBuying && config["General"].value("PreventUseCarried", true) && character->bIsCarried()())
+		if (!preventBuying && ArkShop::ConfigSection(ArkShop::config, "General").value("PreventUseCarried", true) && character->bIsCarried()())
 			preventBuying = true;
 	}
 
@@ -782,8 +782,8 @@ void RegisterLogin(AShooterPlayerController* new_player)
 	}
 
 	// Read without modifying the config: a missing section or key used to throw on every login
-	const nlohmann::json general = ArkShop::config.value("General", nlohmann::json::object());
-	const nlohmann::json rewards = general.value("TimedPointsReward", nlohmann::json::object());
+	const auto& general = ArkShop::ConfigSection(ArkShop::config, "General");
+	const auto& rewards = ArkShop::ConfigSection(general, "TimedPointsReward");
 
 	const bool rewards_enabled = rewards.value("Enabled", false);
 	if (rewards_enabled)
@@ -799,9 +799,8 @@ void RegisterLogin(AShooterPlayerController* new_player)
 			FString::Format("Points_{}", steam_id), steam_id, [steam_id]()
 			{
 				// The config may have been reloaded since login
-				const nlohmann::json reward_config = ArkShop::config.value("General", nlohmann::json::object())
-					.value("TimedPointsReward", nlohmann::json::object());
-				const nlohmann::json groups_map = reward_config.value("Groups", nlohmann::json::object());
+				const auto& reward_config = ArkShop::ConfigSection(ArkShop::ConfigSection(ArkShop::config, "General"), "TimedPointsReward");
+				const auto& groups_map = ArkShop::ConfigSection(reward_config, "Groups");
 
 				const bool stack_rewards = reward_config.value("StackRewards", false);
 
@@ -864,6 +863,17 @@ FString ArkShop::GetText(const std::string& str, const std::string& fallback)
 	}
 
 	return FString(ArkApi::Tools::Utf8Decode(fallback));
+}
+
+const nlohmann::json& ArkShop::ConfigSection(const nlohmann::json& parent, const char* key)
+{
+	static const nlohmann::json empty = nlohmann::json::object();
+
+	if (!parent.is_object())
+		return empty;
+
+	const auto iter = parent.find(key);
+	return iter != parent.end() && iter->is_object() ? *iter : empty;
 }
 
 int ArkShop::GetItemsPerPage()
@@ -1164,8 +1174,8 @@ void ShowHelp(AShooterPlayerController* player_controller, FString* /*unused*/, 
 	const FString help = ArkShop::GetText("HelpMessage");
 	if (help != ArkApi::Tools::Utf8Decode("No message").c_str())
 	{
-		const float display_time = ArkShop::config["General"].value("ShopDisplayTime", 15.0f);
-		const float text_size = ArkShop::config["General"].value("ShopTextSize", 1.3f);
+		const float display_time = ArkShop::ConfigSection(ArkShop::config, "General").value("ShopDisplayTime", 15.0f);
+		const float text_size = ArkShop::ConfigSection(ArkShop::config, "General").value("ShopTextSize", 1.3f);
 		ArkApi::GetApiUtils().SendNotification(player_controller, FColorList::Green, text_size, display_time, nullptr,
 			*help);
 	}
@@ -1196,7 +1206,7 @@ void Load()
 
 	try
 	{
-		const auto& mysql_conf = ArkShop::config["Mysql"];
+		const auto& mysql_conf = ArkShop::ConfigSection(ArkShop::config, "Mysql");
 
 		const bool use_mysql = mysql_conf.value("UseMysql", false);
 		if (use_mysql)
@@ -1211,12 +1221,12 @@ void Load()
 		}
 		else
 		{
-			const std::string db_path = ArkShop::config["General"].value("DbPathOverride", "");
+			const std::string db_path = ArkShop::ConfigSection(ArkShop::config, "General").value("DbPathOverride", "");
 			ArkShop::database = std::make_unique<SqlLite>(db_path);
 		}
 
 		//Discord Functions
-		const auto& discord_config = ArkShop::config["General"].value("Discord", nlohmann::json::object());
+		const auto& discord_config = ArkShop::ConfigSection(ArkShop::ConfigSection(ArkShop::config, "General"), "Discord");
 
 		ArkShop::discord_enabled = discord_config.value("Enabled", false);
 		ArkShop::discord_sender_name = discord_config.value("SenderName", "");

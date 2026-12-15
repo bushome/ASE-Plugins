@@ -106,7 +106,7 @@ namespace ArkShop::Kits
 	{
 		if (!ArkShop::active)
 			return false;
-		const auto& kits_list = config["Kits"];
+		const auto& kits_list = ArkShop::ConfigSection(ArkShop::config, "Kits");
 
 		std::string kit_name_str = kit_name.ToString();
 
@@ -143,7 +143,7 @@ namespace ArkShop::Kits
 		auto kit_json_iter = player_kit_json.find(kit_name_str);
 		if (kit_json_iter == player_kit_json.end()) // If kit doesn't exists in player's config
 		{
-			const auto& kits_list = config["Kits"];
+			const auto& kits_list = ArkShop::ConfigSection(ArkShop::config, "Kits");
 
 			auto kit_entry_iter = kits_list.find(kit_name_str);
 			if (kit_entry_iter == kits_list.end())
@@ -194,7 +194,7 @@ namespace ArkShop::Kits
 			return false;
 		}
 
-		const auto& kits_list = config["Kits"];
+		const auto& kits_list = ArkShop::ConfigSection(ArkShop::config, "Kits");
 
 		std::string kit_name_str = kit_name.ToString();
 
@@ -269,7 +269,7 @@ namespace ArkShop::Kits
 
 		// Return default amount if player didn't use this kit yet
 
-		const auto& kits_list = config["Kits"];
+		const auto& kits_list = ArkShop::ConfigSection(ArkShop::config, "Kits");
 
 		const auto kit_entry_iter = kits_list.find(kit_name_str);
 		if (kit_entry_iter != kits_list.end())
@@ -379,7 +379,7 @@ namespace ArkShop::Kits
 
 			std::string kit_name_str = kit_name.ToString();
 
-			const auto& kits_list = config["Kits"];
+			const auto& kits_list = ArkShop::ConfigSection(ArkShop::config, "Kits");
 
 			auto kit_entry_iter = kits_list.find(kit_name_str);
 			if (kit_entry_iter == kits_list.end())
@@ -439,14 +439,14 @@ namespace ArkShop::Kits
 	 */
 	void ListKits(AShooterPlayerController* player_controller)
 	{
-		const float display_time = config["General"].value("ShopDisplayTime", 15.0f);
-		const float text_size = config["General"].value("ShopTextSize", 1.3f);
+		const float display_time = ArkShop::ConfigSection(ArkShop::config, "General").value("ShopDisplayTime", 15.0f);
+		const float text_size = ArkShop::ConfigSection(ArkShop::config, "General").value("ShopTextSize", 1.3f);
 
 		const uint64 steam_id = ArkApi::IApiUtils::GetSteamIdFromController(player_controller);
 
 		FString kits_str = "";
 
-		const auto& kits_map = config["Kits"];
+		const auto& kits_map = ArkShop::ConfigSection(ArkShop::config, "Kits");
 		for (auto iter = kits_map.begin(); iter != kits_map.end(); ++iter)
 		{
 			const std::string kit_name_str = iter.key();
@@ -491,7 +491,7 @@ namespace ArkShop::Kits
 		}
 
 		bool changed = false;
-		const auto& kits_map = config["Kits"];
+		const auto& kits_map = ArkShop::ConfigSection(ArkShop::config, "Kits");
 		for (auto iter = kits_map.begin(); iter != kits_map.end(); ++iter)
 		{
 			const std::string kit_name_str = iter.key();
@@ -500,7 +500,7 @@ namespace ArkShop::Kits
 			auto kit_json_iter = player_kit_json.find(kit_name_str);
 			if (kit_json_iter == player_kit_json.end()) // If kit doesn't exists in player's config
 			{
-				const auto& kits_list = config["Kits"];
+				const auto& kits_list = ArkShop::ConfigSection(ArkShop::config, "Kits");
 
 				auto kit_entry_iter = kits_list.find(kit_name_str);
 				if (kit_entry_iter == kits_list.end())
@@ -623,7 +623,7 @@ namespace ArkShop::Kits
 					return;
 				}
 
-				const auto& kits_list = config["Kits"];
+				const auto& kits_list = ArkShop::ConfigSection(ArkShop::config, "Kits");
 
 				auto kit_entry_iter = kits_list.find(kit_name_str);
 				if (kit_entry_iter == kits_list.end())
@@ -831,7 +831,7 @@ namespace ArkShop::Kits
 			if (steam_id > 0)
 				database->TryAddNewPlayer(steam_id);
 
-			const std::string default_kit = config["General"].value("DefaultKit", "");
+			const std::string default_kit = ArkShop::ConfigSection(ArkShop::config, "General").value("DefaultKit", "");
 			if (!default_kit.empty())
 			{
 				try

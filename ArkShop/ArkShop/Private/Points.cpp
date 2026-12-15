@@ -141,7 +141,7 @@ namespace ArkShop::Points
 		if (DBHelper::IsPlayerExists(sender_steam_id))
 		{
 			TArray<FString> parsed;
-			if (ArkApi::Tools::IsPluginLoaded("ArkShopUI") && !config["General"].value("UseOriginalTradeCommandWithUI", false))
+			if (ArkApi::Tools::IsPluginLoaded("ArkShopUI") && !ArkShop::ConfigSection(ArkShop::config, "General").value("UseOriginalTradeCommandWithUI", false))
 			{
 				message->ParseIntoArray(parsed, L" ", true);
 

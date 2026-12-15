@@ -29,6 +29,12 @@ namespace ArkShop
 	FString ConfigErrorText();
 
 	/**
+	 * \brief parent[key] if it is an object, otherwise an empty object. Never copies and never throws.
+	 * (config["X"] inserts a null for a missing section, and reading a value from it then throws.)
+	 */
+	const nlohmann::json& ConfigSection(const nlohmann::json& parent, const char* key);
+
+	/**
 	 * \brief General.ItemsPerPage, never below 1 (0 used to divide by zero in /shop and end the server)
 	 */
 	int GetItemsPerPage();

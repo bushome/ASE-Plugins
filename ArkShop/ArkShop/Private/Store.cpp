@@ -278,7 +278,7 @@ namespace ArkShop::Store
 
 		if (DBHelper::IsPlayerExists(steam_id))
 		{
-			const auto& items_list = config["ShopItems"];
+			const auto& items_list = ArkShop::ConfigSection(ArkShop::config, "ShopItems");
 
 			auto item_entry_iter = items_list.find(item_id.ToString());
 			if (item_entry_iter == items_list.end())
@@ -470,11 +470,11 @@ namespace ArkShop::Store
 			return;
 		}
 
-		const auto& items_list = config["ShopItems"];
+		const auto& items_list = ArkShop::ConfigSection(ArkShop::config, "ShopItems");
 
 		const int items_per_page = GetItemsPerPage();
-		const float display_time = config["General"].value("ShopDisplayTime", 15.0f);
-		const float text_size = config["General"].value("ShopTextSize", 1.3f);
+		const float display_time = ArkShop::ConfigSection(ArkShop::config, "General").value("ShopDisplayTime", 15.0f);
+		const float text_size = ArkShop::ConfigSection(ArkShop::config, "General").value("ShopTextSize", 1.3f);
 
 		// 64-bit: a large page number used to wrap around
 		const long long start_index_64 = static_cast<long long>(page) * items_per_page;
@@ -563,11 +563,11 @@ namespace ArkShop::Store
 			return;
 		}
 
-		const auto& items_list = config["ShopItems"];
+		const auto& items_list = ArkShop::ConfigSection(ArkShop::config, "ShopItems");
 
 		const int items_per_page = GetItemsPerPage();
-		const float display_time = config["General"].value("ShopDisplayTime", 15.0f);
-		const float text_size = config["General"].value("ShopTextSize", 1.3f);
+		const float display_time = ArkShop::ConfigSection(ArkShop::config, "General").value("ShopDisplayTime", 15.0f);
+		const float text_size = ArkShop::ConfigSection(ArkShop::config, "General").value("ShopTextSize", 1.3f);
 
 		FString store_str = "";
 
