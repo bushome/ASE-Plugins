@@ -8,20 +8,24 @@ namespace Permissions::Hooks
 	UPrimalPlayerData*, AShooterCharacter*, bool);
 	DECLARE_HOOK(AShooterPlayerController_ClientNotifyAdmin, void, AShooterPlayerController*);
 
+	// Detours: the API does not catch exceptions here, so each body runs inside Guarded and the
+	// original is called exactly once, outside it, on every path.
+
 	bool Hook_AShooterGameMode_HandleNewPlayer(AShooterGameMode* _this, AShooterPlayerController* new_player,
 											   UPrimalPlayerData* player_data, AShooterCharacter* player_character,
 											   bool is_from_login)
 	{
-		const uint64 steam_id = ArkApi::IApiUtils::GetSteamIdFromController(new_player);
-
-		if (!database->IsPlayerExists(steam_id))
+		PluginGuards::Guarded("Permissions login hook", [&]
 		{
-			const bool added = database->AddPlayer(steam_id);
-			if (!added)
-			{
-				Log::GetLog()->error("({} {}) Couldn't add player", __FILE__, __FUNCTION__);
-			}
-		}
+			if (!database || !new_player)
+				return;
+
+			const uint64 steam_id = ArkApi::IApiUtils::GetSteamIdFromController(new_player);
+
+			// The database write happens on the sync thread; the game thread never waits on it here.
+			if (!database->IsPlayerExists(steam_id))
+				RequestNewPlayer(steam_id);
+		}, [] {});
 
 		return AShooterGameMode_HandleNewPlayer_original(_this, new_player, player_data, player_character,
 														 is_from_login);
@@ -29,32 +33,30 @@ namespace Permissions::Hooks
 
 	void Hook_AShooterPlayerController_ClientNotifyAdmin(AShooterPlayerController* player_controller)
 	{
-		const uint64 steam_id = ArkApi::IApiUtils::GetSteamIdFromController(player_controller);
-
-		if (!IsPlayerInGroup(steam_id, "Admins"))
+		PluginGuards::Guarded("Permissions admin hook", [&]
 		{
-			if (const auto error = Permissions::AddPlayerToGroup(steam_id, FString("Admins")))
-				Log::GetLog()->error("({} {}) Couldn't add admin {} to Admins: {}", __FILE__, __FUNCTION__, steam_id, *error);
-		}
+			if (!database || !player_controller)
+				return;
+
+			const uint64 steam_id = ArkApi::IApiUtils::GetSteamIdFromController(player_controller);
+
+			if (!IsPlayerInGroup(steam_id, "Admins"))
+			{
+				if (const auto error = Permissions::AddPlayerToGroup(steam_id, FString("Admins")))
+					Log::GetLog()->error("({} {}) Couldn't add admin {} to Admins: {}", __FILE__, __FUNCTION__, steam_id, *error);
+			}
+		}, [] {});
 
 		AShooterPlayerController_ClientNotifyAdmin_original(player_controller);
 	}
 
-	void Init()
+	Installed Install()
 	{
-		ArkApi::GetHooks().SetHook("AShooterGameMode.HandleNewPlayer_Implementation",
-								   &Hook_AShooterGameMode_HandleNewPlayer,
-								   &AShooterGameMode_HandleNewPlayer_original);
-
-		ArkApi::GetHooks().SetHook("AShooterPlayerController.ClientNotifyAdmin",
-								   &Hook_AShooterPlayerController_ClientNotifyAdmin,
-								   &AShooterPlayerController_ClientNotifyAdmin_original);
-	}
-
-	void Unload()
-	{
-		auto& hooks = ArkApi::GetHooks();
-		hooks.DisableHook("AShooterPlayerController.ClientNotifyAdmin", &Hook_AShooterPlayerController_ClientNotifyAdmin);
-		hooks.DisableHook("AShooterGameMode.HandleNewPlayer_Implementation", &Hook_AShooterGameMode_HandleNewPlayer);
+		Installed hooks;
+		hooks.login = PluginGuards::HookGuard("AShooterGameMode.HandleNewPlayer_Implementation",
+			&Hook_AShooterGameMode_HandleNewPlayer, &AShooterGameMode_HandleNewPlayer_original);
+		hooks.notify_admin = PluginGuards::HookGuard("AShooterPlayerController.ClientNotifyAdmin",
+			&Hook_AShooterPlayerController_ClientNotifyAdmin, &AShooterPlayerController_ClientNotifyAdmin_original);
+		return hooks;
 	}
 }

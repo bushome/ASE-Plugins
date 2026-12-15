@@ -4,22 +4,29 @@
 
 #include "Database/SqlLiteDB.h"
 #include "Database/MysqlDB.h"
-#include "thread_pool.hpp"
 
 #include "Main.h"
 
+#include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <fstream>
+#include <mutex>
+#include <optional>
+#include <stop_token>
+#include <thread>
+#include <utility>
+#include <vector>
 
 #include "../Public/ArkPermissions.h"
 
 #include "Hooks.h"
 #include "Helper.h"
+#include "MysqlGuards.h"
+#include "PluginGuards.h"
 
 #pragma comment(lib, "ArkApi.lib")
 
-// The loader exports start and join the database workers outside the Windows loader lock.
-std::unique_ptr<thread_pool> pool;
 namespace Permissions
 {
 	nlohmann::json config;
@@ -916,29 +923,141 @@ namespace Permissions
 	std::atomic<bool> syncInProgress{ false };
 	std::atomic<bool> syncRetryPending{ false };
 
+	// The sync thread and what it waits on. The game thread asks for work through it; the thread waits
+	// on the condition variable, so it costs nothing while idle.
+	struct SyncWorker
+	{
+		std::mutex mutex;
+		std::condition_variable_any wake;
+		bool requested = false;
+		std::vector<uint64> new_players; // logged-in players not yet in the cache
+		std::jthread thread;
+	};
+
+	// Everything Permissions registers or starts. Members are destroyed in reverse order: the
+	// commands and the timer are removed first, then the hooks, then the worker is stopped and
+	// joined. The database itself (Permissions::database) is reset after this in Plugin_Unload.
+	struct PluginState
+	{
+		SyncWorker sync;
+		Hooks::Installed hooks;
+		std::vector<PluginGuards::Registration> registrations;
+	};
+
+	// Set only once Plugin_Init has fully succeeded. Timer callbacks treat null as "not running".
+	std::unique_ptr<PluginState> state;
+
+	void LogDatabaseSyncFailure(const char* stage, const char* reason) noexcept
+	{
+		try
+		{
+			Log::GetLog()->error("Permissions database sync {}: {}", stage, reason);
+		}
+		catch (...)
+		{
+			OutputDebugStringA("Permissions database sync failed");
+		}
+	}
+
+	void RunDatabaseSync() noexcept
+	{
+		struct ResetSyncFlag
+		{
+			~ResetSyncFlag() { syncInProgress.store(false); }
+		} reset;
+		try
+		{
+			// A failed read is retried on the next timer tick rather than after a full ClusterSyncTime
+			syncRetryPending.store(!database->Init());
+		}
+		catch (const std::exception& error)
+		{
+			LogDatabaseSyncFailure("failed", error.what());
+		}
+		catch (...)
+		{
+			LogDatabaseSyncFailure("failed", "unknown exception");
+		}
+	}
+
+	// Body of the sync thread. Waits for a request, runs the sync, and returns when the thread is
+	// asked to stop. With MySQL the thread registers with libmariadb for its whole life and closes
+	// its own sync connection before it unregisters.
+	void SyncLoop(std::stop_token stop, SyncWorker& worker, bool use_mysql)
+	{
+		std::optional<PluginGuards::MysqlThreadScope> mysql_thread;
+		if (use_mysql)
+			mysql_thread.emplace();
+
+		struct CloseSyncConnection
+		{
+			~CloseSyncConnection()
+			{
+				if (database)
+					database->CloseSyncConnection();
+			}
+		} close_sync;
+
+		while (true)
+		{
+			std::vector<uint64> players;
+			bool sync = false;
+			{
+				std::unique_lock lock(worker.mutex);
+				if (!worker.wake.wait(lock, stop, [&worker] { return worker.requested || !worker.new_players.empty(); }))
+					return; // stop requested
+				players.swap(worker.new_players);
+				sync = std::exchange(worker.requested, false);
+			}
+
+			// New players first, so a sync that follows already sees their rows.
+			for (const uint64 steam_id : players)
+			{
+				PluginGuards::Guarded("Permissions new player", [steam_id]
+				{
+					if (!database->EnsurePlayer(steam_id))
+						Log::GetLog()->error("Permissions: couldn't add player {}", steam_id);
+				}, [] {});
+			}
+
+			if (sync)
+				RunDatabaseSync();
+		}
+	}
+
+	void RequestNewPlayer(uint64 steam_id)
+	{
+		if (!state)
+			return; // not running; the player is queued again on their next login
+
+		auto& worker = state->sync;
+		{
+			std::lock_guard lock(worker.mutex);
+			if (std::find(worker.new_players.begin(), worker.new_players.end(), steam_id) != worker.new_players.end())
+				return;
+			worker.new_players.push_back(steam_id);
+		}
+		worker.wake.notify_one();
+	}
+
 	void DatabaseSync()
 	{
-		if (!pool || (!syncRetryPending && difftime(time(0), lastDatabaseSyncTime) < SyncFrequency))
+		if (!state || (!syncRetryPending && difftime(time(0), lastDatabaseSyncTime) < SyncFrequency))
 			return;
+		lastDatabaseSyncTime = time(0);
 
+		// Keep at most one sync queued or active.
 		bool expected = false;
 		if (!syncInProgress.compare_exchange_strong(expected, true))
 			return;
+		syncRetryPending.store(false);
 
-		lastDatabaseSyncTime = time(0);
-		syncRetryPending = false;
-		pool->push_task([]()
+		auto& worker = state->sync;
 		{
-			try
-			{
-				syncRetryPending = !database->Init();
-			}
-			catch (const std::exception& error)
-			{
-				Log::GetLog()->error("Permissions database sync failed: {}", error.what());
-			}
-			syncInProgress = false;
-		});
+			std::lock_guard lock(worker.mutex);
+			worker.requested = true;
+		}
+		worker.wake.notify_one();
 	}
 
 	// Reads config.json. On failure, logs why and returns false, leaving the current settings untouched.
@@ -1002,7 +1121,10 @@ namespace Permissions
 		return fast->get<bool>();
 	}
 
-	void Load()
+	// Reads the config, opens the database and builds everything Permissions registers. Returns the
+	// state only if every step succeeded; if one throws, what was already registered is removed again
+	// as the local state unwinds.
+	std::unique_ptr<PluginState> Load()
 	{
 		Log::Get().Init("Permission");
 
@@ -1013,7 +1135,8 @@ namespace Permissions
 		if (SyncFrequency < 20)
 			SyncFrequency = 20;
 
-		if (UseMySqlBackend(config))
+		const bool use_mysql = UseMySqlBackend(config);
+		if (use_mysql)
 		{
 			database = std::make_unique<MySql>(
 				config.value("MysqlHost", ""),
@@ -1033,96 +1156,83 @@ namespace Permissions
 		database->Init();
 		lastDatabaseSyncTime = time(0);
 
-		Hooks::Init();
+		auto built = std::make_unique<PluginState>();
 
-		ArkApi::GetCommands().AddConsoleCommand("Permissions.Add", &AddPlayerToGroupCmd);
-		ArkApi::GetCommands().AddConsoleCommand("Permissions.Remove", &RemovePlayerFromGroupCmd);
-		ArkApi::GetCommands().AddConsoleCommand("Permissions.RemoveTimed", &RemovePlayerFromTimedGroupCmd);
-		ArkApi::GetCommands().AddConsoleCommand("Permissions.AddTimed", &AddPlayerToTimedGroupCmd);
-		ArkApi::GetCommands().AddConsoleCommand("Permissions.AddGroup", &AddGroupCmd);
-		ArkApi::GetCommands().AddConsoleCommand("Permissions.RemoveGroup", &RemoveGroupCmd);
-		ArkApi::GetCommands().AddConsoleCommand("Permissions.Grant", &GroupGrantPermissionCmd);
-		ArkApi::GetCommands().AddConsoleCommand("Permissions.Revoke", &GroupRevokePermissionCmd);
-		ArkApi::GetCommands().AddConsoleCommand("Permissions.PlayerGroups", &PlayerGroupsCmd);
-		ArkApi::GetCommands().AddConsoleCommand("Permissions.GroupPermissions", &GroupPermissionsCmd);
-		ArkApi::GetCommands().AddConsoleCommand("Permissions.ListGroups", &ListGroupsCmd);
+		// The worker only touches the SyncWorker it is given, which outlives it: the thread is that
+		// object's last member, so it is joined before the rest of it is destroyed.
+		SyncWorker* worker = &built->sync;
+		worker->thread = PluginGuards::StartThread("Permissions sync",
+			[worker, use_mysql](std::stop_token stop) { SyncLoop(stop, *worker, use_mysql); });
 
-		ArkApi::GetCommands().AddConsoleCommand("Permissions.AddTribe", &AddTribeToGroupCmd);
-		ArkApi::GetCommands().AddConsoleCommand("Permissions.RemoveTribe", &RemoveTribeFromGroupCmd);
-		ArkApi::GetCommands().AddConsoleCommand("Permissions.RemoveTribeTimed", &RemoveTribeFromTimedGroupCmd);
-		ArkApi::GetCommands().AddConsoleCommand("Permissions.AddTribeTimed", &AddTribeToTimedGroupCmd);
-		ArkApi::GetCommands().AddConsoleCommand("Permissions.TribeGroups", &TribeGroupsCmd);
+		built->hooks = Hooks::Install();
 
-		ArkApi::GetCommands().AddRconCommand("Permissions.Add", &AddPlayerToGroupRcon);
-		ArkApi::GetCommands().AddRconCommand("Permissions.Remove", &RemovePlayerFromGroupRcon);
-		ArkApi::GetCommands().AddRconCommand("Permissions.AddTimed", &AddPlayerToTimedGroupRcon);
-		ArkApi::GetCommands().AddRconCommand("Permissions.RemoveTimed", &RemovePlayerFromTimedGroupRcon);
-		ArkApi::GetCommands().AddRconCommand("Permissions.AddGroup", &AddGroupRcon);
-		ArkApi::GetCommands().AddRconCommand("Permissions.RemoveGroup", &RemoveGroupRcon);
-		ArkApi::GetCommands().AddRconCommand("Permissions.Grant", &GroupGrantPermissionRcon);
-		ArkApi::GetCommands().AddRconCommand("Permissions.Revoke", &GroupRevokePermissionRcon);
-		ArkApi::GetCommands().AddRconCommand("Permissions.PlayerGroups", &PlayerGroupsRcon);
-		ArkApi::GetCommands().AddRconCommand("Permissions.GroupPermissions", &GroupPermissionsRcon);
-		ArkApi::GetCommands().AddRconCommand("Permissions.ListGroups", &ListGroupsRcon);
+		auto& registrations = built->registrations;
+		registrations.reserve(40);
 
-		ArkApi::GetCommands().AddRconCommand("Permissions.AddTribe", &AddTribeToGroupRcon);
-		ArkApi::GetCommands().AddRconCommand("Permissions.RemoveTribe", &RemoveTribeFromGroupRcon);
-		ArkApi::GetCommands().AddRconCommand("Permissions.AddTribeTimed", &AddTribeToTimedGroupRcon);
-		ArkApi::GetCommands().AddRconCommand("Permissions.RemoveTribeTimed", &RemoveTribeFromTimedGroupRcon);
-		ArkApi::GetCommands().AddRconCommand("Permissions.TribeGroups", &TribeGroupsRcon);
+		registrations.push_back(PluginGuards::ConsoleCommand("Permissions.Add", &AddPlayerToGroupCmd));
+		registrations.push_back(PluginGuards::ConsoleCommand("Permissions.Remove", &RemovePlayerFromGroupCmd));
+		registrations.push_back(PluginGuards::ConsoleCommand("Permissions.RemoveTimed", &RemovePlayerFromTimedGroupCmd));
+		registrations.push_back(PluginGuards::ConsoleCommand("Permissions.AddTimed", &AddPlayerToTimedGroupCmd));
+		registrations.push_back(PluginGuards::ConsoleCommand("Permissions.AddGroup", &AddGroupCmd));
+		registrations.push_back(PluginGuards::ConsoleCommand("Permissions.RemoveGroup", &RemoveGroupCmd));
+		registrations.push_back(PluginGuards::ConsoleCommand("Permissions.Grant", &GroupGrantPermissionCmd));
+		registrations.push_back(PluginGuards::ConsoleCommand("Permissions.Revoke", &GroupRevokePermissionCmd));
+		registrations.push_back(PluginGuards::ConsoleCommand("Permissions.PlayerGroups", &PlayerGroupsCmd));
+		registrations.push_back(PluginGuards::ConsoleCommand("Permissions.GroupPermissions", &GroupPermissionsCmd));
+		registrations.push_back(PluginGuards::ConsoleCommand("Permissions.ListGroups", &ListGroupsCmd));
 
-		ArkApi::GetCommands().AddChatCommand("/groups", &ShowMyGroupsChat);
+		registrations.push_back(PluginGuards::ConsoleCommand("Permissions.AddTribe", &AddTribeToGroupCmd));
+		registrations.push_back(PluginGuards::ConsoleCommand("Permissions.RemoveTribe", &RemoveTribeFromGroupCmd));
+		registrations.push_back(PluginGuards::ConsoleCommand("Permissions.RemoveTribeTimed", &RemoveTribeFromTimedGroupCmd));
+		registrations.push_back(PluginGuards::ConsoleCommand("Permissions.AddTribeTimed", &AddTribeToTimedGroupCmd));
+		registrations.push_back(PluginGuards::ConsoleCommand("Permissions.TribeGroups", &TribeGroupsCmd));
 
-		ArkApi::GetCommands().AddOnTimerCallback("DatabaseSync", &DatabaseSync);
+		registrations.push_back(PluginGuards::RconCommand("Permissions.Add", &AddPlayerToGroupRcon));
+		registrations.push_back(PluginGuards::RconCommand("Permissions.Remove", &RemovePlayerFromGroupRcon));
+		registrations.push_back(PluginGuards::RconCommand("Permissions.AddTimed", &AddPlayerToTimedGroupRcon));
+		registrations.push_back(PluginGuards::RconCommand("Permissions.RemoveTimed", &RemovePlayerFromTimedGroupRcon));
+		registrations.push_back(PluginGuards::RconCommand("Permissions.AddGroup", &AddGroupRcon));
+		registrations.push_back(PluginGuards::RconCommand("Permissions.RemoveGroup", &RemoveGroupRcon));
+		registrations.push_back(PluginGuards::RconCommand("Permissions.Grant", &GroupGrantPermissionRcon));
+		registrations.push_back(PluginGuards::RconCommand("Permissions.Revoke", &GroupRevokePermissionRcon));
+		registrations.push_back(PluginGuards::RconCommand("Permissions.PlayerGroups", &PlayerGroupsRcon));
+		registrations.push_back(PluginGuards::RconCommand("Permissions.GroupPermissions", &GroupPermissionsRcon));
+		registrations.push_back(PluginGuards::RconCommand("Permissions.ListGroups", &ListGroupsRcon));
 
-		pool = std::make_unique<thread_pool>(std::thread::hardware_concurrency(), 20000);
+		registrations.push_back(PluginGuards::RconCommand("Permissions.AddTribe", &AddTribeToGroupRcon));
+		registrations.push_back(PluginGuards::RconCommand("Permissions.RemoveTribe", &RemoveTribeFromGroupRcon));
+		registrations.push_back(PluginGuards::RconCommand("Permissions.AddTribeTimed", &AddTribeToTimedGroupRcon));
+		registrations.push_back(PluginGuards::RconCommand("Permissions.RemoveTribeTimed", &RemoveTribeFromTimedGroupRcon));
+		registrations.push_back(PluginGuards::RconCommand("Permissions.TribeGroups", &TribeGroupsRcon));
 
+		registrations.push_back(PluginGuards::ChatCommand("/groups", &ShowMyGroupsChat));
+
+		registrations.push_back(PluginGuards::TimerCallback("DatabaseSync", &DatabaseSync));
+
+		return built;
 	}
 }
 
 extern "C" __declspec(dllexport) void Plugin_Init()
 {
-	Permissions::Load();
+	if (Permissions::state)
+		return;
+
+	// Plugin_Init is extern "C", so no exception may leave it. A failed startup is logged and rolled
+	// back here instead: Load's local state has already removed its registrations and joined the
+	// worker, and the database is closed. The plugin then stays loaded but inactive.
+	PluginGuards::Guarded("Permissions startup", []
+	{
+		Permissions::state = Permissions::Load();
+	}, []
+	{
+		Permissions::database.reset();
+	});
 }
 
 extern "C" __declspec(dllexport) void Plugin_Unload()
 {
-	auto& commands = ArkApi::GetCommands();
-	commands.RemoveOnTimerCallback("DatabaseSync");
-	Permissions::Hooks::Unload();
-	commands.RemoveConsoleCommand("Permissions.Add");
-	commands.RemoveRconCommand("Permissions.Add");
-	commands.RemoveConsoleCommand("Permissions.Remove");
-	commands.RemoveRconCommand("Permissions.Remove");
-	commands.RemoveConsoleCommand("Permissions.RemoveTimed");
-	commands.RemoveRconCommand("Permissions.RemoveTimed");
-	commands.RemoveConsoleCommand("Permissions.AddTimed");
-	commands.RemoveRconCommand("Permissions.AddTimed");
-	commands.RemoveConsoleCommand("Permissions.AddGroup");
-	commands.RemoveRconCommand("Permissions.AddGroup");
-	commands.RemoveConsoleCommand("Permissions.RemoveGroup");
-	commands.RemoveRconCommand("Permissions.RemoveGroup");
-	commands.RemoveConsoleCommand("Permissions.Grant");
-	commands.RemoveRconCommand("Permissions.Grant");
-	commands.RemoveConsoleCommand("Permissions.Revoke");
-	commands.RemoveRconCommand("Permissions.Revoke");
-	commands.RemoveConsoleCommand("Permissions.PlayerGroups");
-	commands.RemoveRconCommand("Permissions.PlayerGroups");
-	commands.RemoveConsoleCommand("Permissions.GroupPermissions");
-	commands.RemoveRconCommand("Permissions.GroupPermissions");
-	commands.RemoveConsoleCommand("Permissions.ListGroups");
-	commands.RemoveRconCommand("Permissions.ListGroups");
-	commands.RemoveConsoleCommand("Permissions.AddTribe");
-	commands.RemoveRconCommand("Permissions.AddTribe");
-	commands.RemoveConsoleCommand("Permissions.RemoveTribe");
-	commands.RemoveRconCommand("Permissions.RemoveTribe");
-	commands.RemoveConsoleCommand("Permissions.RemoveTribeTimed");
-	commands.RemoveRconCommand("Permissions.RemoveTribeTimed");
-	commands.RemoveConsoleCommand("Permissions.AddTribeTimed");
-	commands.RemoveRconCommand("Permissions.AddTribeTimed");
-	commands.RemoveConsoleCommand("Permissions.TribeGroups");
-	commands.RemoveRconCommand("Permissions.TribeGroups");
-	commands.RemoveChatCommand("/groups");
-	pool.reset();
+	// Removes the commands, timer and hooks, then stops and joins the sync worker.
+	Permissions::state.reset();
 	Permissions::database.reset();
 }

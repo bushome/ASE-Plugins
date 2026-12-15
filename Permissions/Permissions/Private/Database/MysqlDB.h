@@ -26,6 +26,10 @@ public:
 			options.autoreconnect = true;
 			options.timeout = 30;
 			options.port = port;
+			// Without these a MariaDB server that stops answering mid-query would block the calling thread
+			// indefinitely; game-thread writes would freeze the server.
+			options.read_timeout = 10;
+			options.write_timeout = 10;
 			options_ = options;
 
 			bool result = db_.open(options);
@@ -106,25 +110,27 @@ public:
 		return true;
 	}
 
+	// Game thread, for a player who is not in the cache: creates their row if it is missing and loads it.
+	// The row may already exist from another map that this one hasn't synced yet. Loading it keeps the
+	// write that follows (AddPlayerToGroup, for example) from replacing their groups with only the new one.
 	bool AddPlayer(uint64 steam_id) override
 	{
 		const LocalWrite write(*this);
 		try
 		{
-			if (db_.query(fmt::format("INSERT INTO {} (SteamId, PermissionGroups) VALUES ({}, '{}');", table_players_, steam_id, "Default,")))
-			{
-				std::lock_guard<std::mutex> lg(playersMutex);
-				permissionPlayers[steam_id] = CachedPermission("Default,", "");
-				return true;
-			}
+			auto row = CreateAndReadPlayer(db_, steam_id);
+			if (!row)
+				return false;
+
+			std::lock_guard<std::mutex> lg(playersMutex);
+			permissionPlayers[steam_id] = std::move(*row);
+			return true;
 		}
 		catch (const std::exception& exception)
 		{
 			Log::GetLog()->error("({} {}) Unexpected DB error {}", __FILE__, __FUNCTION__, exception.what());
 			return false;
 		}
-
-		return false;
 	}
 
 	bool IsGroupExists(const FString& group) override
@@ -185,9 +191,10 @@ public:
 		TArray<FString> all_groups;
 		std::unordered_map<std::string, std::string> localGroups;
 
-		groupsMutex.lock();
-		localGroups = permissionGroups;
-		groupsMutex.unlock();
+		{
+			std::lock_guard lock(groupsMutex);
+			localGroups = permissionGroups;
+		}
 
 		for (auto& group : localGroups)
 		{
@@ -202,9 +209,10 @@ public:
 		TArray<uint64> members;
 		std::unordered_map<uint64, CachedPermission> localPlayers;
 
-		playersMutex.lock();
-		localPlayers = permissionPlayers;
-		playersMutex.unlock();
+		{
+			std::lock_guard lock(playersMutex);
+			localPlayers = permissionPlayers;
+		}
 
 		for (auto& players : localPlayers)
 		{
@@ -454,9 +462,10 @@ public:
 		TArray<TimedGroup> groups;
 		if (IsPlayerExists(steam_id))
 		{
-			playersMutex.lock();
-			groups = permissionPlayers[steam_id].TimedGroups;
-			playersMutex.unlock();
+			{
+				std::lock_guard lock(playersMutex);
+				groups = permissionPlayers[steam_id].TimedGroups;
+			}
 		}
 
 		// Pelayori 29-07-2025: Existing timed permissions timer extension
@@ -535,9 +544,11 @@ public:
 		if (!IsPlayerExists(steam_id) || !IsGroupExists(group))
 			return "Player or group does not exist";
 
-		playersMutex.lock();
-		TArray<TimedGroup> groups = permissionPlayers[steam_id].TimedGroups;
-		playersMutex.unlock();
+		TArray<TimedGroup> groups;
+		{
+			std::lock_guard lock(playersMutex);
+			groups = permissionPlayers[steam_id].TimedGroups;
+		}
 
 		FString new_groups;
 
@@ -732,9 +743,10 @@ public:
 		TArray<TimedGroup> groups;
 		if (IsTribeExists(tribeId))
 		{
-			tribesMutex.lock();
-			groups = permissionTribes[tribeId].TimedGroups;
-			tribesMutex.unlock();
+			{
+				std::lock_guard lock(tribesMutex);
+				groups = permissionTribes[tribeId].TimedGroups;
+			}
 		}
 
 		// Pelayori 29-07-2025: Existing timed permissions timer extension
@@ -813,9 +825,11 @@ public:
 		if (!IsTribeExists(tribeId) || !IsGroupExists(group))
 			return "Tribe or group does not exist";
 
-		tribesMutex.lock();
-		TArray<TimedGroup> groups = permissionTribes[tribeId].TimedGroups;
-		tribesMutex.unlock();
+		TArray<TimedGroup> groups;
+		{
+			std::lock_guard lock(tribesMutex);
+			groups = permissionTribes[tribeId].TimedGroups;
+		}
 
 		FString new_groups;
 
@@ -855,21 +869,52 @@ public:
 
 	bool Init() override
 	{
-		// Sync reads use their own connection. Init runs on the thread pool while the game thread writes through
+		// Sync reads use their own connection. Init runs on the sync thread while the game thread writes through
 		// db_, and a MySQL connection can't be shared between threads: daotk only locks around sending the query,
 		// not around reading the result.
 		std::lock_guard<std::mutex> lg(syncMutex_);
-		if (!sync_db_open_)
+		if (!OpenSyncConnection())
 		{
-			sync_db_open_ = sync_db_.open(options_);
-			if (!sync_db_open_)
-			{
-				Log::GetLog()->error("({} {}) Couldn't open the sync connection, keeping the current cache", __FILE__, __FUNCTION__);
-				return true;
-			}
+			Log::GetLog()->error("({} {}) Couldn't open the sync connection, keeping the current cache", __FILE__, __FUNCTION__);
+			return true;
 		}
 
 		return ReadAndApplySync();
+	}
+
+	// Called by the sync thread as it exits, so the connection it opened is closed on the same thread,
+	// before that thread unregisters from libmariadb.
+	void CloseSyncConnection() override
+	{
+		std::lock_guard<std::mutex> lg(syncMutex_);
+		sync_db_.close();
+		sync_db_open_ = false;
+	}
+
+	bool EnsurePlayer(uint64 steam_id) override
+	{
+		std::lock_guard<std::mutex> lg(syncMutex_);
+		if (!OpenSyncConnection())
+		{
+			Log::GetLog()->error("({} {}) Couldn't open the sync connection to add player {}", __FILE__, __FUNCTION__, steam_id);
+			return false;
+		}
+
+		try
+		{
+			auto row = CreateAndReadPlayer(sync_db_, steam_id);
+			if (!row)
+				return false;
+
+			std::lock_guard<std::mutex> players(playersMutex);
+			permissionPlayers.try_emplace(steam_id, std::move(*row));
+			return true;
+		}
+		catch (const std::exception& exception)
+		{
+			Log::GetLog()->error("({} {}) Unexpected DB error {}", __FILE__, __FUNCTION__, exception.what());
+			return false;
+		}
 	}
 
 	std::optional<std::unordered_map<std::string, std::string>> InitGroups() override
@@ -970,6 +1015,30 @@ private:
 			}
 		}
 		return out;
+	}
+
+	// Creates the player's row if it is missing (INSERT IGNORE: it may already exist from another map in
+	// the cluster), then reads it back. Throws on a database error.
+	std::optional<CachedPermission> CreateAndReadPlayer(daotk::mysql::connection& connection, uint64 steam_id)
+	{
+		connection.query(fmt::format("INSERT IGNORE INTO {} (SteamId, PermissionGroups) VALUES ({}, 'Default,');", table_players_, steam_id));
+
+		std::optional<CachedPermission> row;
+		connection.query(fmt::format("SELECT PermissionGroups, TimedPermissionGroups FROM {} WHERE SteamId = {};", table_players_, steam_id))
+			.each([&row](std::string groups, std::string timedGroups)
+				{
+					row.emplace(FString(groups), FString(timedGroups));
+					return false;
+				});
+		return row;
+	}
+
+	// Opens the sync thread's connection if it isn't open yet. Call with syncMutex_ held.
+	bool OpenSyncConnection()
+	{
+		if (!sync_db_open_)
+			sync_db_open_ = sync_db_.open(options_);
+		return sync_db_open_;
 	}
 
 	daotk::mysql::connection db_;

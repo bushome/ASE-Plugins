@@ -558,6 +558,8 @@ namespace daotk {
 			std::string init_command;
 			std::string charset;
 			unsigned int port;
+			unsigned int read_timeout = 0;	// seconds; 0 = libmariadb default (no limit)
+			unsigned int write_timeout = 0;	// seconds; 0 = libmariadb default (no limit)
 		};
 
 		// database connection and query...
@@ -586,6 +588,8 @@ namespace daotk {
 				if (!options.charset.empty()) mysql_options(my_conn, MYSQL_SET_CHARSET_NAME, options.charset.c_str());
 				if (!options.init_command.empty()) mysql_options(my_conn, MYSQL_INIT_COMMAND, options.init_command.c_str());
 				if (options.timeout > 0) mysql_options(my_conn, MYSQL_OPT_CONNECT_TIMEOUT, (char*)&options.timeout);
+				if (options.read_timeout > 0) mysql_options(my_conn, MYSQL_OPT_READ_TIMEOUT, &options.read_timeout);
+				if (options.write_timeout > 0) mysql_options(my_conn, MYSQL_OPT_WRITE_TIMEOUT, &options.write_timeout);
 
 				// Match the previous client's preferred TLS mode on initial connect and reconnect.
 				// Connector/C 3.4 defaults to certificate verification, which also requires TLS.

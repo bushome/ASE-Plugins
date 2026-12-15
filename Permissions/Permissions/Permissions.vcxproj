@@ -15,6 +15,8 @@
     <ClInclude Include="Private\Hooks.h" />
     <ClInclude Include="Private\json.hpp" />
     <ClInclude Include="Private\Main.h" />
+    <ClInclude Include="Private\MysqlGuards.h" />
+    <ClInclude Include="Private\PluginGuards.h" />
     <ClInclude Include="Public\ArkPermissions.h" />
     <ClInclude Include="Public\DBHelper.h" />
   </ItemGroup>

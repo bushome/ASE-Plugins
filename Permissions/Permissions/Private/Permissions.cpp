@@ -20,6 +20,13 @@ struct PermissionCallback
 
 namespace Permissions
 {
+	// Returned by the exported functions when Permissions failed to start: callers get an error or an
+	// empty list (no groups, so permission checks fail closed) instead of a crash.
+	std::optional<std::string> NotRunning()
+	{
+		return "Permissions is not running (see the Permissions log)";
+	}
+
 	std::vector<std::shared_ptr<PermissionCallback>> playerPermissionCallbacks;
 	void AddPlayerPermissionCallback(FString CallbackName, bool onlyCheckOnline, bool cacheBySteamId, bool cacheByTribe, const std::function<TArray<FString>(uint64*, int*)>& callback) {
 		playerPermissionCallbacks.push_back(std::make_shared<PermissionCallback>(CallbackName, onlyCheckOnline, cacheBySteamId, cacheByTribe, callback));
@@ -35,6 +42,8 @@ namespace Permissions
 	}
 	TArray<FString> GetCallbackGroups(uint64 steamId, int tribeId, bool isOnline) {
 		TArray<FString> groups;
+		if (!database)
+			return groups;
 		for (const auto& permissionCallback : playerPermissionCallbacks)
 		{
 			// onlyCheckOnline means "only ask this callback about online players", not "never ask it".
@@ -68,6 +77,8 @@ namespace Permissions
 
 	TArray<FString> GetPlayerGroups(uint64 steam_id)
 	{
+		if (!database)
+			return {};
 		auto world = ArkApi::GetApiUtils().GetWorld();
 		TArray<FString> groups = database->GetPlayerGroups(steam_id);
 		auto shooter_pc = ArkApi::GetApiUtils().FindPlayerFromSteamId(steam_id);
@@ -107,11 +118,15 @@ namespace Permissions
 
 	TArray<FString> GetTribeGroups(int tribeId)
 	{
+		if (!database)
+			return {};
 		return database->GetTribeGroups(tribeId);
 	}
 
 	TArray<FString> GetGroupPermissions(const FString& group)
 	{
+		if (!database)
+			return {};
 		if (group.IsEmpty())
 			return {};
 		return database->GetGroupPermissions(group);
@@ -119,11 +134,15 @@ namespace Permissions
 
 	TArray<FString> GetAllGroups()
 	{
+		if (!database)
+			return {};
 		return database->GetAllGroups();
 	}
 
 	TArray<uint64> GetGroupMembers(const FString& group)
 	{
+		if (!database)
+			return {};
 		return database->GetGroupMembers(group);
 	}
 
@@ -155,51 +174,71 @@ namespace Permissions
 
 	std::optional<std::string> AddPlayerToGroup(uint64 steam_id, const FString& group)
 	{
+		if (!database)
+			return NotRunning();
 		return database->AddPlayerToGroup(steam_id, group);
 	}
 
 	std::optional<std::string> RemovePlayerFromGroup(uint64 steam_id, const FString& group)
 	{
+		if (!database)
+			return NotRunning();
 		return database->RemovePlayerFromGroup(steam_id, group);
 	}
 
 	std::optional<std::string> AddPlayerToTimedGroup(uint64 steam_id, const FString& group, int secs, int delaySecs)
 	{
+		if (!database)
+			return NotRunning();
 		return database->AddPlayerToTimedGroup(steam_id, group, secs, delaySecs);
 	}
 
 	std::optional<std::string> RemovePlayerFromTimedGroup(uint64 steam_id, const FString& group)
 	{
+		if (!database)
+			return NotRunning();
 		return database->RemovePlayerFromTimedGroup(steam_id, group);
 	}
 
 	std::optional<std::string> AddTribeToGroup(int tribeId, const FString& group)
 	{
+		if (!database)
+			return NotRunning();
 		return database->AddTribeToGroup(tribeId, group);
 	}
 
 	std::optional<std::string> RemoveTribeFromGroup(int tribeId, const FString& group)
 	{
+		if (!database)
+			return NotRunning();
 		return database->RemoveTribeFromGroup(tribeId, group);
 	}
 
 	std::optional<std::string> AddTribeToTimedGroup(int tribeId, const FString& group, int secs, int delaySecs)
 	{
+		if (!database)
+			return NotRunning();
 		return database->AddTribeToTimedGroup(tribeId, group, secs, delaySecs);
 	}
 
 	std::optional<std::string> RemoveTribeFromTimedGroup(int tribeId, const FString& group)
 	{
+		if (!database)
+			return NotRunning();
 		return database->RemoveTribeFromTimedGroup(tribeId, group);
 	}
 
 	std::optional<std::string> AddGroup(const FString& group)
 	{
+		if (!database)
+			return NotRunning();
 		return database->AddGroup(group);
 	}
 
 	std::optional<std::string> RemoveGroup(const FString& group)
 	{
+		if (!database)
+			return NotRunning();
 		return database->RemoveGroup(group);
 	}
 
@@ -234,11 +273,15 @@ namespace Permissions
 
 	std::optional<std::string> GroupGrantPermission(const FString& group, const FString& permission)
 	{
+		if (!database)
+			return NotRunning();
 		return database->GroupGrantPermission(group, permission);
 	}
 
 	std::optional<std::string> GroupRevokePermission(const FString& group, const FString& permission)
 	{
+		if (!database)
+			return NotRunning();
 		return database->GroupRevokePermission(group, permission);
 	}
 }
