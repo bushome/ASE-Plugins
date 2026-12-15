@@ -2,13 +2,8 @@
 
 #include <memory>
 
-#ifdef RCON_ARK
 #pragma comment(lib, "ArkApi.lib")
-#else
-#pragma comment(lib, "AtlasApi.lib")
-#endif
 
-#ifdef RCON_ARK
 namespace
 {
 	// FindNativeOffset is only exported by some AseApi builds, so it is looked up at run time. Without it the
@@ -49,7 +44,6 @@ namespace
 		return found != 0;
 	}
 }
-#endif
 
 void GiveItemNum(RCONClientConnection* rcon_connection, RCONPacket* rcon_packet, UWorld*)
 {
@@ -627,7 +621,6 @@ void GetTribeLog(RCONClientConnection* rcon_connection, RCONPacket* rcon_packet,
 			return;
 		}
 
-#ifdef RCON_ARK
 		intptr_t log_offset = 0;
 		if (!HasNativeFunction("FTribeData.StaticStruct") ||
 			!FieldOffsetOf("UStruct.PropertiesSize", nullptr) || !FieldOffsetOf("UStruct.MinAlignment", nullptr) ||
@@ -638,7 +631,6 @@ void GetTribeLog(RCONClientConnection* rcon_connection, RCONPacket* rcon_packet,
 			SendRconReply(rcon_connection, rcon_packet->Id, "Tribe data is unavailable on this server build");
 			return;
 		}
-#endif
 
 		auto* type = FTribeData::StaticStruct();
 		if (!type)
@@ -655,13 +647,11 @@ void GetTribeLog(RCONClientConnection* rcon_connection, RCONPacket* rcon_packet,
 			return;
 		}
 
-#ifdef RCON_ARK
 		if (log_offset < 0 || log_offset > size || static_cast<size_t>(size - log_offset) < sizeof(TArray<FString>))
 		{
 			SendRconReply(rcon_connection, rcon_packet->Id, "Invalid native tribe log layout");
 			return;
 		}
-#endif
 
 		struct TribeDataDeleter
 		{
@@ -920,11 +910,7 @@ void AddDinoExperience(RCONClientConnection* rcon_connection, RCONPacket* rcon_p
 			return;
 		}
 
-#ifdef RCON_ARK
 		dino->MyCharacterStatusComponentField()->AddExperience(how_much, false, EXPType::XP_GENERIC);
-#else
-		dino->MyCharacterStatusComponentField()->AddExperience(how_much, false, EXPType::XP_GENERIC, false);
-#endif
 
 		SendRconReply(rcon_connection, rcon_packet->Id, "Successfully added experience to dino");
 	}
@@ -1160,11 +1146,7 @@ void DinoColor(RCONClientConnection* rcon_connection, RCONPacket* rcon_packet, U
 			return;
 		}
 
-		#ifdef RCON_ARK
 		UFunction* func = dino->FindFunctionChecked(FName("ForceUpdateColorSets", EFindName::FNAME_Find));
-#else
-		UFunction* func = dino->FindFunctionChecked(FName(L"ForceUpdateColorSets", EFindName::FNAME_Find, false));
-#endif
 		int args[] = {region, color};
 		if (func)
 		{

@@ -3,11 +3,7 @@
 #include <cstdint>
 
 #include "../CachedPermission.h"
-#ifdef PERMISSIONS_ARK
 #include "../Public/ArkPermissions.h"
-#else
-#include "../Public/AtlasPermissions.h"
-#endif
 
 class IDatabase
 {

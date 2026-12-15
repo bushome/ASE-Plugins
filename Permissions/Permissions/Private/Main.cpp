@@ -11,20 +11,12 @@
 #include <atomic>
 #include <fstream>
 
-#ifdef PERMISSIONS_ARK
 #include "../Public/ArkPermissions.h"
-#else
-#include "../Public/AtlasPermissions.h"
-#endif
 
 #include "Hooks.h"
 #include "Helper.h"
 
-#ifdef PERMISSIONS_ARK
 #pragma comment(lib, "ArkApi.lib")
-#else
-#pragma comment(lib, "AtlasApi.lib")
-#endif
 
 // The loader exports start and join the database workers outside the Windows loader lock.
 std::unique_ptr<thread_pool> pool;
@@ -53,11 +45,7 @@ namespace Permissions
 		auto playerState = reinterpret_cast<AShooterPlayerState*>(playerController->PlayerStateField());
 		if (playerState)
 		{
-#ifdef PERMISSIONS_ARK
 			result = playerState->MyTribeDataField();
-#else
-			result = playerState->CurrentTribeDataPtrField();
-#endif
 		}
 		return result;
 	}

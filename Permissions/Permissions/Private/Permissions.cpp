@@ -1,8 +1,4 @@
-#ifdef PERMISSIONS_ARK
 #include "../Public/ArkPermissions.h"
-#else
-#include "../Public/AtlasPermissions.h"
-#endif
 
 #include "Main.h"
 

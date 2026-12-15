@@ -42,9 +42,6 @@
     <ClInclude Include="Public\ArkPermissions.h">
       <Filter>Public</Filter>
     </ClInclude>
-    <ClInclude Include="Public\AtlasPermissions.h">
-      <Filter>Public</Filter>
-    </ClInclude>
     <ClInclude Include="Private\CachedPermission.h">
       <Filter>Private</Filter>
     </ClInclude>
