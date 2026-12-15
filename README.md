@@ -19,7 +19,7 @@ Each change has its own page in [docs/changes](docs/changes/README.md) with the 
 
 - Amounts that overflowed are refused, `MaxAmountPerCommand` limit, points spent in one statement, refunds when delivery fails, atomic point transfers. [Details](docs/changes/arkshop-points-and-trades.md)
 - Commands, hooks and timers can't crash the server; safe reload; startup rolled back if it fails; SQLite duplicate player rows cleaned up with a backup; export ordinals pinned. [Details](docs/changes/arkshop-crash-protection-and-startup.md)
-- Unreadable kit data never saved over; MySQL errors logged and the connection retried; MariaDB Connector/C 3.4.11 and SQLite 3.54.1. [Details](docs/changes/arkshop-kit-data-and-database.md)
+- Unreadable kit data never saved over; no more duplicate player rows on SQLite; MySQL errors logged and the connection retried; MariaDB Connector/C 3.4.11 and SQLite 3.54.1. [Details](docs/changes/arkshop-kit-data-and-database.md)
 - Gacha resource offset, item stats, store checks on `/buykit` and `/sell`, Discord posts, kit quality and experience amounts. [Details](docs/changes/arkshop-items-and-store.md)
 - Sell entries that give items (`Gives`) or run commands (`Commands`), rolled back if they can't complete. [Details](docs/changes/arkshop-sell-rewards.md)
 
