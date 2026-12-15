@@ -60,7 +60,13 @@ All passed.
 
 ## C++20 builds
 
-On 15 December 2026 all ten plugins (AdminsPermissions, ArkAdvert, ArkHomes, ArkShop, CustomChat, ExtendedRcon, Permissions, PersonalOwnership, SafeZone and StructuresLimit) were rebuilt as C++20 and installed together on the Aquatica test server. All ten loaded at boot without errors. This was a boot test only: the functional cases above have not yet been rerun on the C++20 builds, and SafeZone has no functional tests yet.
+On 15 December 2026 all ten plugins (AdminsPermissions, ArkAdvert, ArkHomes, ArkShop, CustomChat, ExtendedRcon, Permissions, PersonalOwnership, SafeZone and StructuresLimit) were rebuilt as C++20 and installed together on the Aquatica test server. All ten loaded at boot without errors. SafeZone, which had not been built in this repository before, logged (server time, UTC):
+
+```
+12/15/26 09:03 [API][info] Loaded plugin Safe Zone V3.46 ((3.46 local) Create Safe Zones)
+```
+
+This was a boot test only: the functional cases above have not yet been rerun on the C++20 builds, and SafeZone has no functional tests yet.
 
 ## Not covered
 
