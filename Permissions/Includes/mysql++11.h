@@ -684,6 +684,12 @@ namespace daotk {
 				return open_error_;
 			}
 
+			// True once open() has succeeded and until close(), whether or not the server still answers.
+			bool has_handle() const {
+				std::lock_guard<std::mutex> mg(mutex);
+				return my_conn != nullptr;
+			}
+
 			unsigned long long last_insert_id() const {
 				return my_conn ? mysql_insert_id(my_conn) : 0;
 			}

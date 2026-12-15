@@ -54,6 +54,9 @@ public:
 	// Closes any connection the sync thread opened. Called on that thread as it exits; a backend
 	// without a separate sync connection has nothing to close.
 	virtual void CloseSyncConnection() {}
+	// Set while a database server can't be reached: the notice shown to admins at login, in /groups and in
+	// command replies. A local database has nothing to report.
+	virtual std::optional<std::string> UnavailableReason() const { return std::nullopt; }
 	// Runs on the sync thread for a player who logged in but is not in the cache: creates their row if
 	// it is missing (another map may already have it), reads it back and adds it to the cache, unless
 	// the game thread added the player in the meantime. Returns false if the player could not be read.

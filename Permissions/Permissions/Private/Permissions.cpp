@@ -176,6 +176,8 @@ namespace Permissions
 	{
 		if (!database)
 			return NotRunning();
+		if (auto reason = database->UnavailableReason())
+			return reason;
 		return database->AddPlayerToGroup(steam_id, group);
 	}
 
@@ -183,6 +185,8 @@ namespace Permissions
 	{
 		if (!database)
 			return NotRunning();
+		if (auto reason = database->UnavailableReason())
+			return reason;
 		return database->RemovePlayerFromGroup(steam_id, group);
 	}
 
@@ -190,6 +194,8 @@ namespace Permissions
 	{
 		if (!database)
 			return NotRunning();
+		if (auto reason = database->UnavailableReason())
+			return reason;
 		return database->AddPlayerToTimedGroup(steam_id, group, secs, delaySecs);
 	}
 
@@ -197,6 +203,8 @@ namespace Permissions
 	{
 		if (!database)
 			return NotRunning();
+		if (auto reason = database->UnavailableReason())
+			return reason;
 		return database->RemovePlayerFromTimedGroup(steam_id, group);
 	}
 
@@ -204,6 +212,8 @@ namespace Permissions
 	{
 		if (!database)
 			return NotRunning();
+		if (auto reason = database->UnavailableReason())
+			return reason;
 		return database->AddTribeToGroup(tribeId, group);
 	}
 
@@ -211,6 +221,8 @@ namespace Permissions
 	{
 		if (!database)
 			return NotRunning();
+		if (auto reason = database->UnavailableReason())
+			return reason;
 		return database->RemoveTribeFromGroup(tribeId, group);
 	}
 
@@ -218,6 +230,8 @@ namespace Permissions
 	{
 		if (!database)
 			return NotRunning();
+		if (auto reason = database->UnavailableReason())
+			return reason;
 		return database->AddTribeToTimedGroup(tribeId, group, secs, delaySecs);
 	}
 
@@ -225,6 +239,8 @@ namespace Permissions
 	{
 		if (!database)
 			return NotRunning();
+		if (auto reason = database->UnavailableReason())
+			return reason;
 		return database->RemoveTribeFromTimedGroup(tribeId, group);
 	}
 
@@ -232,6 +248,8 @@ namespace Permissions
 	{
 		if (!database)
 			return NotRunning();
+		if (auto reason = database->UnavailableReason())
+			return reason;
 		return database->AddGroup(group);
 	}
 
@@ -239,6 +257,8 @@ namespace Permissions
 	{
 		if (!database)
 			return NotRunning();
+		if (auto reason = database->UnavailableReason())
+			return reason;
 		return database->RemoveGroup(group);
 	}
 
@@ -275,6 +295,8 @@ namespace Permissions
 	{
 		if (!database)
 			return NotRunning();
+		if (auto reason = database->UnavailableReason())
+			return reason;
 		return database->GroupGrantPermission(group, permission);
 	}
 
@@ -282,6 +304,8 @@ namespace Permissions
 	{
 		if (!database)
 			return NotRunning();
+		if (auto reason = database->UnavailableReason())
+			return reason;
 		return database->GroupRevokePermission(group, permission);
 	}
 }

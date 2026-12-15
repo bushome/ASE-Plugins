@@ -40,6 +40,15 @@ namespace Permissions::Hooks
 
 			const uint64 steam_id = ArkApi::IApiUtils::GetSteamIdFromController(player_controller);
 
+			// While the database can't be reached, tell each admin as they log in rather than leaving it to
+			// the server log.
+			if (const auto reason = database->UnavailableReason())
+			{
+				const FString notice(reason->c_str());
+				ArkApi::GetApiUtils().SendServerMessage(player_controller, FColorList::Red, L"{}", *notice);
+				return;
+			}
+
 			if (!IsPlayerInGroup(steam_id, "Admins"))
 			{
 				if (const auto error = Permissions::AddPlayerToGroup(steam_id, FString("Admins")))

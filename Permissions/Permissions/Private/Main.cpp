@@ -916,8 +916,10 @@ namespace Permissions
 		const uint64 steam_id = ArkApi::IApiUtils::GetSteamIdFromController(player_controller);
 
 		FString groups_str = GetPlayerGroupsStr(steam_id, true);
+		if (const auto reason = database ? database->UnavailableReason() : std::nullopt)
+			groups_str = FString(reason->c_str()) + L"\n" + groups_str;
 
-		ArkApi::GetApiUtils().SendChatMessage(player_controller, L"Permissions", *groups_str);
+		ArkApi::GetApiUtils().SendChatMessage(player_controller, L"Permissions", L"{}", *groups_str);
 	}
 
 	std::atomic<bool> syncInProgress{ false };
