@@ -35,7 +35,7 @@ public:
 			bool result = db_.open(options);
 			if (!result)
 			{
-				Log::GetLog()->critical("Failed to open connection!");
+				Log::GetLog()->critical("Failed to open connection! {}", db_.open_error());
 				return;
 			}
 
@@ -875,7 +875,7 @@ public:
 		std::lock_guard<std::mutex> lg(syncMutex_);
 		if (!OpenSyncConnection())
 		{
-			Log::GetLog()->error("({} {}) Couldn't open the sync connection, keeping the current cache", __FILE__, __FUNCTION__);
+			Log::GetLog()->error("({} {}) Couldn't open the sync connection, keeping the current cache: {}", __FILE__, __FUNCTION__, sync_db_.open_error());
 			return true;
 		}
 
@@ -896,7 +896,7 @@ public:
 		std::lock_guard<std::mutex> lg(syncMutex_);
 		if (!OpenSyncConnection())
 		{
-			Log::GetLog()->error("({} {}) Couldn't open the sync connection to add player {}", __FILE__, __FUNCTION__, steam_id);
+			Log::GetLog()->error("({} {}) Couldn't open the sync connection to add player {}: {}", __FILE__, __FUNCTION__, steam_id, sync_db_.open_error());
 			return false;
 		}
 

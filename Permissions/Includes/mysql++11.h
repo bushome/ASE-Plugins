@@ -567,6 +567,7 @@ namespace daotk {
 		protected:
 			MYSQL* my_conn;
 			mutable std::mutex mutex;
+			std::string open_error_; // why the last open() failed; empty after a successful open
 
 			// mutex needs to be locked while using a prepared stmt
 			friend class prepared_stmt;
@@ -578,8 +579,12 @@ namespace daotk {
 
 				std::lock_guard<std::mutex> mg(mutex);
 
+				open_error_.clear();
 				my_conn = mysql_init(nullptr);
-				if (my_conn == nullptr) return false;
+				if (my_conn == nullptr) {
+					open_error_ = "mysql_init failed";
+					return false;
+				}
 
 				if (options.autoreconnect) {
 					my_bool b = options.autoreconnect;
@@ -597,12 +602,14 @@ namespace daotk {
 				const my_bool verify_certificate = 0;
 				if (mysql_optionsv(my_conn, MYSQL_OPT_SSL_ENFORCE, &use_tls) != 0 ||
 					mysql_optionsv(my_conn, MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &verify_certificate) != 0) {
+					open_error_ = "couldn't set the TLS options";
 					mysql_close(my_conn);
 					my_conn = nullptr;
 					return false;
 				}
 
 				if (nullptr == mysql_real_connect(my_conn, options.server.c_str(), options.username.c_str(), options.password.c_str(), options.dbname.c_str(), options.port, NULL, 0)) {
+					open_error_ = std::to_string(mysql_errno(my_conn)) + ": " + mysql_error(my_conn);
 					mysql_close(my_conn);
 					my_conn = nullptr;
 					return false;
@@ -670,16 +677,23 @@ namespace daotk {
 
 			// wrapping of some functions
 
+			// The functions below don't call into libmariadb while the connection isn't open: a failed open()
+			// leaves my_conn null, and the C API dereferences it.
+
+			const std::string& open_error() const {
+				return open_error_;
+			}
+
 			unsigned long long last_insert_id() const {
-				return mysql_insert_id(my_conn);
+				return my_conn ? mysql_insert_id(my_conn) : 0;
 			}
 
 			unsigned int error_code() const {
-				return mysql_errno(my_conn);
+				return my_conn ? mysql_errno(my_conn) : CR_SERVER_GONE_ERROR;
 			}
 
 			const char* error_message() const {
-				return mysql_error(my_conn);
+				return my_conn ? mysql_error(my_conn) : "not connected";
 			}
 
 		protected:
@@ -710,6 +724,7 @@ namespace daotk {
 			// execute query given by string
 			results query(const std::string& query_str) {
 				std::lock_guard<std::mutex> mg(mutex);
+				if (my_conn == nullptr) return results{};
 
 				int ret = mysql_real_query(my_conn, query_str.c_str(), query_str.length());
 				if (ret != 0) return results{};
