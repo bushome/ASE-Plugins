@@ -1,7 +1,7 @@
 #pragma once
 
-// The API's ICommands.h picks the Ark or Atlas headers by ARK_GAME, which API/ARK/Ark.h defines, so it
-// must come before PluginGuards.h.
+// The game API comes before PluginGuards.h. The original ArkServerApi headers fall back to the Atlas
+// headers in ICommands.h when API/ARK/Ark.h hasn't been included yet.
 #include <API/ARK/Ark.h>
 
 #include "PluginGuards.h"
