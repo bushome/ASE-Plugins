@@ -821,7 +821,12 @@ void RegisterLogin(AShooterPlayerController* new_player)
 						}
 						else
 						{
-							high_points_amount += points_amount;
+							const long long total_points = static_cast<long long>(high_points_amount) + points_amount;
+							if (total_points < (std::numeric_limits<int>::min)() ||
+								total_points > (std::numeric_limits<int>::max)())
+								return;
+
+							high_points_amount = static_cast<int>(total_points);
 						}
 					}
 				}
