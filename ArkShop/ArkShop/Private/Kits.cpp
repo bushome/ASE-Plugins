@@ -118,7 +118,7 @@ namespace ArkShop::Kits
 	/**
 	 * \brief Adds or reduces kits of the specific player
 	 */
-	bool ChangeKitAmount(const FString& kit_name, int amount, uint64 steam_id)
+	static bool TryChangeKitAmount(const FString& kit_name, int amount, uint64 steam_id, bool require_full_amount)
 	{
 		if (!ArkShop::active)
 			return false;
@@ -130,7 +130,7 @@ namespace ArkShop::Kits
 
 		std::string kit_name_str = kit_name.ToString();
 
-		int new_amount;
+		int current_amount;
 
 		// Kits json config. If it can't be read, change nothing: saving would reset every kit to DefaultAmount
 		bool kits_read;
@@ -151,25 +151,20 @@ namespace ArkShop::Kits
 				return false;
 			}
 
-			auto kit_entry = kit_entry_iter.value();
-
-			const int default_amount = kit_entry.value("DefaultAmount", 0);
-
-			new_amount = static_cast<int>(std::clamp(static_cast<long long>(default_amount) + amount,
-				static_cast<long long>((std::numeric_limits<int>::min)()), static_cast<long long>((std::numeric_limits<int>::max)())));
+			current_amount = kit_entry_iter.value().value("DefaultAmount", 0);
 		}
 		else
 		{
-			auto kit_json_entry = kit_json_iter.value();
-
-			const int current_amount = kit_json_entry.value("Amount", 0);
-
-			// 64-bit, capped: an admin ChangeKitAmount could wrap the count around
-			new_amount = static_cast<int>(std::clamp(static_cast<long long>(current_amount) + amount,
-				static_cast<long long>((std::numeric_limits<int>::min)()), static_cast<long long>((std::numeric_limits<int>::max)())));
+			current_amount = kit_json_iter.value().value("Amount", 0);
 		}
 
-		player_kit_json[kit_name_str]["Amount"] = new_amount >= 0 ? new_amount : 0;
+		const auto max_amount = static_cast<long long>((std::numeric_limits<int>::max)());
+		const int starting_amount = require_full_amount ? (std::max)(current_amount, 0) : current_amount;
+		const long long new_amount = static_cast<long long>(starting_amount) + amount;
+		if (require_full_amount && new_amount > max_amount)
+			return false;
+
+		player_kit_json[kit_name_str]["Amount"] = static_cast<int>(std::clamp(new_amount, 0LL, max_amount));
 
 		bool returnValue = SaveConfig(player_kit_json.dump(), steam_id);
 
@@ -180,6 +175,11 @@ namespace ArkShop::Kits
 		}
 
 		return returnValue;
+	}
+
+	bool ChangeKitAmount(const FString& kit_name, int amount, uint64 steam_id)
+	{
+		return TryChangeKitAmount(kit_name, amount, steam_id, false);
 	}
 
 	/**
@@ -658,9 +658,17 @@ namespace ArkShop::Kits
 					return;
 				}
 
+				const int current_amount = (std::max)(GetKitAmount(steam_id, kit_name), 0);
+				const long long new_amount = static_cast<long long>(current_amount) + amount;
+				if (new_amount > (std::numeric_limits<int>::max)())
+				{
+					ArkApi::GetApiUtils().SendChatMessage(player_controller, GetText("Sender"), *GetText("CantBuyKit"));
+					return;
+				}
+
 				if (Points::SpendPoints(final_price, steam_id))
 				{
-					if (!ChangeKitAmount(kit_name, amount, steam_id))
+					if (!TryChangeKitAmount(kit_name, amount, steam_id, true))
 					{
 						// The kit couldn't be saved: give the points back instead of keeping them for nothing
 						Log::GetLog()->error("({} {}) Couldn't add kit {} x{} for {}; refunding {} points", __FILE__, __FUNCTION__,
