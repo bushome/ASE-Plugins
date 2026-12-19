@@ -110,7 +110,23 @@ jobs:
           "EOF" >> $env:GITHUB_OUTPUT
 
 
+      # A manual release can itself trigger this workflow by creating its tag.
+      # Never overwrite an already published release or its verified artifacts.
+      - name: Check for an existing published release
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.which.outputs.tag }}
+        run: |
+          $published = gh api "repos/$env:GITHUB_REPOSITORY/releases" --paginate --jq '.[] | select(.draft == false) | .tag_name'
+          if ($LASTEXITCODE -ne 0) { throw "Unable to check existing releases" }
+          if ($published -contains $env:RELEASE_TAG) {
+            "skip=true" >> $env:GITHUB_OUTPUT
+            Write-Host "Release $env:RELEASE_TAG is already public; leaving it unchanged."
+          }
+
       - name: Release (draft when run by hand)
+        if: steps.existing.outputs.skip != 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.which.outputs.tag }}
