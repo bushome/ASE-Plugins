@@ -9,7 +9,7 @@ This is an independently maintained fork of [ArkServerApi/ASE-Plugins](https://g
 | Aquatica (current Steam build) | [bushome/AseApi-Aquatica](https://github.com/bushome/AseApi-Aquatica) |
 | Pre-Aquatica (Steam `preaquatica` branch) | [bushome/AseApi](https://github.com/bushome/AseApi) |
 
-The AseApi-Aquatica releases include this Permissions build.
+The AseApi-Aquatica release archives may include a Permissions build. The independently versioned Permissions release in this repository is the source for the latest plugin update.
 
 ## Changes
 
@@ -19,17 +19,19 @@ Each change has its own page in [docs/changes](docs/changes/README.md) with the 
 
 - Amounts that overflowed are refused, `MaxAmountPerCommand` limit, points spent in one statement, refunds when delivery fails, atomic point transfers. [Details](docs/changes/arkshop-points-and-trades.md)
 - Commands, hooks and timers can't crash the server; safe reload; startup rolled back if it fails; SQLite duplicate player rows cleaned up with a backup; export ordinals pinned. [Details](docs/changes/arkshop-crash-protection-and-startup.md)
-- Unreadable kit data never saved over; MySQL errors logged and the connection retried; MariaDB Connector/C 3.4.11 and SQLite 3.54.1. [Details](docs/changes/arkshop-kit-data-and-database.md)
+- Unreadable kit data never saved over; no more duplicate player rows on SQLite; MySQL errors logged and the connection retried; MariaDB Connector/C 3.4.11 and SQLite 3.54.1. [Details](docs/changes/arkshop-kit-data-and-database.md)
 - Gacha resource offset, item stats, store checks on `/buykit` and `/sell`, Discord posts, kit quality and experience amounts. [Details](docs/changes/arkshop-items-and-store.md)
 - Sell entries that give items (`Gives`) or run commands (`Commands`), rolled back if they can't complete. [Details](docs/changes/arkshop-sell-rewards.md)
 
-### Permissions 2.1
+### Permissions 2.2
 
+- Database outages during boot and runtime no longer prevent Permissions from recovering: cached groups are preserved, unsafe writes are refused, and administrators are notified until synchronization succeeds. [Details](docs/changes/permissions-fixes.md)
+- `Permissions.Reload` applies `ClusterSyncTime` without a restart; delayed timed-group extensions preserve the activation timestamp. SQLite defaults to full commit durability; faster commits are opt-in. [Testing](TESTING.md#permissions)
 - The ASA Permissions fixes, ported: `RemoveGroup` crash, sync failures, SQL escaping, callbacks, timed groups; `UseMysql` backend setting. [Details](docs/changes/permissions-fixes.md)
 
 ### Repository
 
-- Plugin set and versions, retired plugins, API lines, C++20 build for ArkShop, ExtendedRcon on the official API. [Details](docs/changes/plugins-and-builds.md)
+- Plugin set and versions, retired plugins, API lines, C++20 builds for every plugin, ExtendedRcon on the official API. [Details](docs/changes/plugins-and-builds.md)
 
 Both ArkShop and Permissions bundle nlohmann/json 3.12.0 and build with Visual Studio 2026 (v145 toolset).
 
@@ -51,6 +53,8 @@ Both AseApi lines carry their `out_lib\ArkApi.lib`, so the API doesn't need buil
 ## AI assistance
 
 The code reviews and the changes in this fork were done with the help of AI models: Claude Opus 5.5 and GPT 6.2 Sol. Every change is tested privately on a separate test server first, then runs on the maintainer's live production cluster, where it gets further review under real player load before and after release. The results and the steps to check them yourself are in [docs/changes](docs/changes/README.md) and [TESTING.md](TESTING.md).
+
+The coding conventions and the review and testing process are documented in [bushome/standards](https://github.com/bushome/standards).
 
 ## Credits
 

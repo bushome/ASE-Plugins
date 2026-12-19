@@ -18,6 +18,12 @@
     <ClInclude Include="Private\Main.h">
       <Filter>Private</Filter>
     </ClInclude>
+    <ClInclude Include="Private\MysqlGuards.h">
+      <Filter>Private</Filter>
+    </ClInclude>
+    <ClInclude Include="Private\PluginGuards.h">
+      <Filter>Private</Filter>
+    </ClInclude>
     <ClInclude Include="Public\DBHelper.h">
       <Filter>Public</Filter>
     </ClInclude>
@@ -40,9 +46,6 @@
       <Filter>Private</Filter>
     </ClInclude>
     <ClInclude Include="Public\ArkPermissions.h">
-      <Filter>Public</Filter>
-    </ClInclude>
-    <ClInclude Include="Public\AtlasPermissions.h">
       <Filter>Public</Filter>
     </ClInclude>
     <ClInclude Include="Private\CachedPermission.h">

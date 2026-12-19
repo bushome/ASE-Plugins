@@ -66,7 +66,10 @@ jobs:
 
       # Permissions is always built, so its import library is current for other plugins.
       - name: Build Permissions
-        run: msbuild plugins/Permissions/Permissions.sln /m /p:Configuration=Ark /p:Platform=x64
+        run: |
+          msbuild plugins/Permissions/Permissions.sln /m /p:Configuration=Ark /p:Platform=x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item plugins/Permissions/x64/Ark/Permissions.lib plugins/Permissions/Permissions/Public/Permissions.lib -Force
 
       - name: Build ArkShop
         if: contains(steps.which.outputs.plugins, 'ArkShop')
@@ -88,7 +91,7 @@ jobs:
                 Copy-Item "$out/Permissions.dll", "$out/Permissions.pdb" $dir
                 $dev = "$stage/ONLY FOR DEVELOPERS"
                 New-Item -ItemType Directory -Force $dev | Out-Null
-                Copy-Item plugins/Permissions/out_lib/Permissions.lib $dev
+                Copy-Item "$out/Permissions.lib" $dev
               }
               'ArkShop' {
                 $out = 'plugins/ArkShop/x64/Release'

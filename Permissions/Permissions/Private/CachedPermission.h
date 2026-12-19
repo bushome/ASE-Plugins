@@ -1,9 +1,5 @@
 #pragma once
-#ifdef PERMISSIONS_ARK
 #include "../Public/ArkPermissions.h"
-#else
-#include "../Public/AtlasPermissions.h"
-#endif
 struct TimedGroup {
 	FString GroupName;
 	long long DelayUntilTime = 0, ExpireAtTime = 0;

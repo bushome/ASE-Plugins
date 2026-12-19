@@ -1,6 +1,6 @@
 # Testing
 
-How the ArkShop and Permissions changes in this fork were tested. Updated 13 December 2026. Changes made after ArkShop 3.06 and Permissions 2.1 still need their rebuild and smoke test; see [docs/changes](docs/changes/README.md).
+How the ArkShop and Permissions changes in this fork were tested. Updated 19 December 2026. Changes made after ArkShop 3.06 and Permissions 2.1 are undergoing rebuild and functional verification; see [docs/changes](docs/changes/README.md).
 
 Every build runs on a separate ASE test server (Aquatica build) before it goes live, with the same mods and plugins as the live maps, including third-party plugins and a Tip4serv web store. The full environment (game build, API build, every plugin and its version) is in [AseApi-Aquatica's TESTING.md](https://github.com/bushome/AseApi-Aquatica/blob/main/TESTING.md). ArkShop 3.06 and Permissions 2.1 run on all 8 live maps.
 
@@ -57,6 +57,47 @@ Ported from the ASA fixes. Tested on the Aquatica test server on 1 December 2026
 - **SQLite (fresh file):** admin auto-add; timed-group extension, expiry and delayed activation; tribe groups; restart.
 
 All passed.
+
+### Parity follow-ups (17 December 2026)
+
+The stacked timed-reward bounds, kit capacity guard, MariaDB startup recovery, table-unavailable status and administrator-notice fixes are present in the parity work. Both source editions passed MSVC syntax checks for the outage/status and notification changes, plus the focused simulated sync (10 checks) and admin-notice (9 checks) tests. ASA live recovery was verified; ASE results follow below.
+
+- Confirm existing/new player login and admin-group preservation. The ASA-style `Permissions.Reload` command was ported and tested below.
+- Verify timed-reward stacking, overflow refusal, resumed rewards and kit-capacity refusal without point loss.
+- Remaining group-management checks. SQLite regression and shutdown during an outage passed below; Permissions is marked `PreventUnloading`.
+
+### Aquatica MariaDB field checks (18 December 2026)
+
+| Case | Result |
+|---|---|
+| Normal operation | PASS: `RecoveryTest` added, listed and removed through RCON. |
+| MariaDB stopped while the server was running | PASS: red administrator notice and `/groups` outage warning; group creation succeeded after MariaDB restarted without an ARK restart. Write refusal during the outage was not independently confirmed. |
+| MariaDB unavailable at server boot | PASS for Permissions after disabling suspected third-party plugins which had blocked boot; red notice and `/groups` warning on login. The first client login crashed, but the server stayed running and the second login succeeded; cause not established. |
+| Cold-start recovery | PASS: after MariaDB restarted, `/groups` returned `Default, Admins` and the existing `RecoveryTest` group was successfully removed via RCON, with no ARK restart. |
+| Isolated `permissions_test` database renamed while running, first build | FAIL: no administrator notice or console error, and `/groups` returned blank. Original database name restored. ASE's bundled MySQL wrapper returns a failed query result rather than throwing, unlike ASA's wrapper. The sync was incorrectly treating failed SELECTs as empty successful snapshots. Fixed by explicitly validating SELECT results and retaining each failed read's previous snapshot. |
+| Isolated database renamed, corrected build | PASS: red administrator notice, `/groups` warning with cached groups retained, and RCON `Permissions.AddGroup RecoveryTest` refused with `MySql::InitTribes: MariaDB 1146: Table 'permissions_test.tribepermissions' doesn't exist`. After restoring the database name, `/groups` worked without a warning and RCON returned `Successfully added group`, without restarting ARK. This was a database-wide table-availability test, not a single-table rename. |
+| Pending player timed-group extension | PASS: `Permissions.AddTimed <SteamID> RecoveryTest 1 1` twice. The database row was created; the second command left the activation timestamp unchanged and extended expiry by 7,200 seconds. |
+| Valid configuration reload | PASS: changed `ClusterSyncTime` to 20, ran `Permissions.Reload` (`Reloaded config`), then renamed the isolated test database. The administrator confirmed the outage detection timing matched the changed interval. Console reported `MySql::InitGroups: MariaDB 1146` at 00:11 on 19 December (server log time). |
+| Invalid configuration reload | PASS for rejection: `ClusterSyncTime` set to `"invalid"`; RCON replied `Failed to reload config, kept the current settings (see the Permissions log)`. The previous interval is retained by the implementation; its timing was not independently remeasured after this rejection. |
+| Shutdown during MariaDB service outage | PASS: Discord RCON was unavailable while the database service was stopped, so the administrator closed the server window manually. World save was observed before closure, and the server exited normally without forced termination. Individual Permissions worker teardown was not independently traced. |
+
+### Aquatica SQLite regression (19 December 2026)
+
+The administrator completed the requested checks with `UseMysql: false`: server boot, administrator login and `/groups`, group creation, server restart and group persistence. No abnormalities were reported. PASS.
+
+### Permissions 2.2 release build (19 December 2026)
+
+The rebuilt native DLL reports FileVersion `2.2.0.0` and ProductVersion `2.2`, matching the packaged manifest. The release archive includes the DLL, matching PDB, default config and notes, and the freshly built developer import library in a separate folder. The ZIP was checked against the build outputs and tested for archive integrity. Final runtime smoke check of the stamped build is pending.
+
+## C++20 builds
+
+On 15 December 2026 all ten plugins (AdminsPermissions, ArkAdvert, ArkHomes, ArkShop, CustomChat, ExtendedRcon, Permissions, PersonalOwnership, SafeZone and StructuresLimit) were rebuilt as C++20 and installed together on the Aquatica test server. All ten loaded at boot without errors. SafeZone, which had not been built in this repository before, logged (server time, UTC):
+
+```
+12/15/26 09:03 [API][info] Loaded plugin Safe Zone V3.46 ((3.46 local) Create Safe Zones)
+```
+
+This was a boot test only: the functional cases above have not yet been rerun on the C++20 builds, and SafeZone has no functional tests yet.
 
 ## Not covered
 

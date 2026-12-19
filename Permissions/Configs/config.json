@@ -1,10 +1,14 @@
 {
   "UseMysql": false,
   "MysqlHost":"localhost",
-  "MysqlUser":"root",
-  "MysqlPass":"pass",
+  "MysqlUser":"",
+  "MysqlPass":"",
   "MysqlDB":"arkdb",
   "MysqlPort":3306,
+  "MysqlPlayersTable":"Players",
+  "MysqlGroupsTable":"PermissionGroups",
+  "MysqlTribesTable":"TribePermissions",
   "DbPathOverride":"",
+  "SqliteFastCommits":false,
   "ClusterSyncTime": 60
 }

@@ -3,11 +3,7 @@
 #include <cstdint>
 
 #include "../CachedPermission.h"
-#ifdef PERMISSIONS_ARK
 #include "../Public/ArkPermissions.h"
-#else
-#include "../Public/AtlasPermissions.h"
-#endif
 
 class IDatabase
 {
@@ -54,6 +50,17 @@ public:
 	// Each returns nullopt if the read failed, so a failed sync keeps the current cache instead of emptying it.
 	virtual std::optional<std::unordered_map<std::string, std::string>> InitGroups() = 0;
 	virtual std::optional<std::unordered_map<uint64, CachedPermission>> InitPlayers() = 0;
+
+	// Closes any connection the sync thread opened. Called on that thread as it exits; a backend
+	// without a separate sync connection has nothing to close.
+	virtual void CloseSyncConnection() {}
+	// Set while a database server or its tables are unavailable: the notice shown to admins at login, in /groups and in
+	// command replies. A local database has nothing to report.
+	virtual std::optional<std::string> UnavailableReason() const { return std::nullopt; }
+	// Runs on the sync thread for a player who logged in but is not in the cache: creates their row if
+	// it is missing (another map may already have it), reads it back and adds it to the cache, unless
+	// the game thread added the player in the meantime. Returns false if the player could not be read.
+	virtual bool EnsurePlayer(uint64 steam_id) = 0;
 	virtual std::optional<std::unordered_map<int, CachedPermission>> InitTribes() = 0;
 
 	// Permission-callback cache. Shared by both backends; entries are dropped on the next sync.
@@ -120,8 +127,12 @@ protected:
 		return {};
 	}
 
-	bool ReadAndApplySync()
+	// The return value still means retry after an overlapping write; complete means all three
+	// table reads succeeded and their snapshots were applied.
+	bool ReadAndApplySync(bool* complete = nullptr)
 	{
+		if (complete)
+			*complete = false;
 		std::uint64_t generation;
 		{
 			std::lock_guard lock(syncStateMutex_);
@@ -145,6 +156,8 @@ protected:
 			permissionPlayers.swap(*players);
 		if (tribes)
 			permissionTribes.swap(*tribes);
+		if (complete)
+			*complete = groups.has_value() && players.has_value() && tribes.has_value();
 		return true;
 	}
 

@@ -8,16 +8,19 @@
 class SqlLite : public IDatabase
 {
 public:
-	explicit SqlLite(const std::string& path)
+	SqlLite(const std::string& path, bool fast_commits)
 		: db_(path.empty()
 			? Permissions::GetDbPath()
 			: path, SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE)
 	{
 		try
 		{
-			db_.exec("PRAGMA journal_mode=WAL;");
-			// Flush permission changes on commit so they survive a system crash in WAL mode.
-			db_.exec("PRAGMA synchronous=FULL;");
+			// FULL (SQLite's default) flushes every commit to disk, so a group change that reported success survives
+			// a power loss or a Windows crash. SqliteFastCommits switches to NORMAL, which with WAL flushes only at
+			// checkpoints: faster on a slow disk, the database still can't be corrupted, but a power loss or OS crash
+			// can undo the last few group changes. Never NORMAL without WAL, where a power loss can corrupt the file.
+			const bool wal = db_.execAndGet("PRAGMA journal_mode=WAL;").getString() == "wal";
+			db_.exec(fast_commits && wal ? "PRAGMA synchronous=NORMAL;" : "PRAGMA synchronous=FULL;");
 
 			db_.exec("create table if not exists Players ("
 				"Id integer primary key autoincrement not null,"
@@ -87,19 +90,19 @@ public:
 		return found;
 	}
 
+	// For a player who is not in the cache: creates their row if it is missing and loads it, so the write
+	// that follows (AddPlayerToGroup, for example) keeps the groups they already have.
 	bool AddPlayer(uint64 steam_id) override
 	{
 		const LocalWrite write(*this);
 		try
 		{
-			SQLite::Statement query(db_, "INSERT INTO Players (SteamId, Groups) VALUES (?, ?);");
-			query.bind(1, static_cast<int64>(steam_id));
-			query.bind(2, "Default,");
-			query.exec();
+			auto row = CreateAndReadPlayer(steam_id);
+			if (!row)
+				return false;
 
 			std::lock_guard<std::mutex> lg(playersMutex);
-			permissionPlayers[steam_id] = CachedPermission("Default,", "");
-
+			permissionPlayers[steam_id] = std::move(*row);
 			return true;
 		}
 		catch (const std::exception& exception)
@@ -107,8 +110,6 @@ public:
 			Log::GetLog()->error("({} {}) Unexpected DB error {}", __FILE__, __FUNCTION__, exception.what());
 			return false;
 		}
-
-		return false;
 	}
 
 	bool IsGroupExists(const FString& group) override
@@ -421,9 +422,10 @@ public:
 		TArray<TimedGroup> groups;
 		if (IsPlayerExists(steam_id))
 		{
-			playersMutex.lock();
-			groups = permissionPlayers[steam_id].TimedGroups;
-			playersMutex.unlock();
+			{
+				std::lock_guard lock(playersMutex);
+				groups = permissionPlayers[steam_id].TimedGroups;
+			}
 		}
 
 		// Pelayori 29-07-2025: Existing timed permissions timer extension
@@ -449,15 +451,19 @@ public:
 				groups.Add(TimedGroup{ group, delayUntilSecs, ExpireAtSecs });
 			else
 			{
-				if (current_group->ExpireAtTime < std::time(nullptr))
+				const auto now = std::time(nullptr);
+				if (current_group->ExpireAtTime <= now)
 				{
 					current_group->ExpireAtTime = ExpireAtSecs;
 					current_group->DelayUntilTime = delayUntilSecs;
 				}
 				else
-					// Still active: extend by the active time only. secs counts from now and includes
-					// the delay, which doesn't apply to a group that is already running.
-					current_group->ExpireAtTime += (std::max)(secs - delaySecs, 0);
+				{
+					// Active: extend by the requested duration only (secs includes the delay). Still waiting to
+					// activate: keep the existing rule and add the full value.
+					const int extension = current_group->DelayUntilTime > now ? secs : (std::max)(secs - delaySecs, 0);
+					current_group->ExpireAtTime += extension;
+				}
 			}
 		}
 		else
@@ -496,9 +502,11 @@ public:
 		if (!IsPlayerExists(steam_id) || !IsGroupExists(group))
 			return "Player or group does not exist";
 
-		playersMutex.lock();
-		TArray<TimedGroup> groups = permissionPlayers[steam_id].TimedGroups;
-		playersMutex.unlock();
+		TArray<TimedGroup> groups;
+		{
+			std::lock_guard lock(playersMutex);
+			groups = permissionPlayers[steam_id].TimedGroups;
+		}
 
 		FString new_groups;
 		int32 groupIndex = INDEX_NONE;
@@ -685,9 +693,10 @@ public:
 		TArray<TimedGroup> groups;
 		if (IsTribeExists(tribeId))
 		{
-			tribesMutex.lock();
-			groups = permissionTribes[tribeId].TimedGroups;
-			tribesMutex.unlock();
+			{
+				std::lock_guard lock(tribesMutex);
+				groups = permissionTribes[tribeId].TimedGroups;
+			}
 		}
 
 		// Pelayori 29-07-2025: Existing timed permissions timer extension
@@ -713,15 +722,19 @@ public:
 				groups.Add(TimedGroup{ group, delayUntilSecs, ExpireAtSecs });
 			else
 			{
-				if (current_group->ExpireAtTime < std::time(nullptr))
+				const auto now = std::time(nullptr);
+				if (current_group->ExpireAtTime <= now)
 				{
 					current_group->ExpireAtTime = ExpireAtSecs;
 					current_group->DelayUntilTime = delayUntilSecs;
 				}
 				else
-					// Still active: extend by the active time only. secs counts from now and includes
-					// the delay, which doesn't apply to a group that is already running.
-					current_group->ExpireAtTime += (std::max)(secs - delaySecs, 0);
+				{
+					// Active: extend by the requested duration only (secs includes the delay). Still waiting to
+					// activate: keep the existing rule and add the full value.
+					const int extension = current_group->DelayUntilTime > now ? secs : (std::max)(secs - delaySecs, 0);
+					current_group->ExpireAtTime += extension;
+				}
 			}
 		}
 		else
@@ -760,9 +773,11 @@ public:
 		if (!IsTribeExists(tribeId) || !IsGroupExists(group))
 			return "Tribe or group does not exist";
 
-		tribesMutex.lock();
-		TArray<TimedGroup> groups = permissionTribes[tribeId].TimedGroups;
-		tribesMutex.unlock();
+		TArray<TimedGroup> groups;
+		{
+			std::lock_guard lock(tribesMutex);
+			groups = permissionTribes[tribeId].TimedGroups;
+		}
 
 		FString new_groups;
 		int32 groupIndex = INDEX_NONE;
@@ -794,6 +809,40 @@ public:
 		}
 
 		return {};
+	}
+
+	// Creates the player's row if it is missing (SteamId is unique), then reads it back. Throws on a
+	// database error.
+	std::optional<CachedPermission> CreateAndReadPlayer(uint64 steam_id)
+	{
+		SQLite::Statement insert(db_, "INSERT OR IGNORE INTO Players (SteamId, Groups) VALUES (?, 'Default,');");
+		insert.bind(1, static_cast<int64>(steam_id));
+		insert.exec();
+
+		SQLite::Statement select(db_, "SELECT Groups, TimedGroups FROM Players WHERE SteamId = ?;");
+		select.bind(1, static_cast<int64>(steam_id));
+		if (!select.executeStep())
+			return std::nullopt;
+		return CachedPermission(FString(select.getColumn(0).getText()), FString(select.getColumn(1).getText()));
+	}
+
+	bool EnsurePlayer(uint64 steam_id) override
+	{
+		try
+		{
+			auto row = CreateAndReadPlayer(steam_id);
+			if (!row)
+				return false;
+
+			std::lock_guard<std::mutex> players(playersMutex);
+			permissionPlayers.try_emplace(steam_id, std::move(*row));
+			return true;
+		}
+		catch (const std::exception& exception)
+		{
+			Log::GetLog()->error("({} {}) Unexpected DB error {}", __FILE__, __FUNCTION__, exception.what());
+			return false;
+		}
 	}
 
 	bool Init() override
