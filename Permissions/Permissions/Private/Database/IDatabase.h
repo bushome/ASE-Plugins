@@ -54,7 +54,7 @@ public:
 	// Closes any connection the sync thread opened. Called on that thread as it exits; a backend
 	// without a separate sync connection has nothing to close.
 	virtual void CloseSyncConnection() {}
-	// Set while a database server can't be reached: the notice shown to admins at login, in /groups and in
+	// Set while a database server or its tables are unavailable: the notice shown to admins at login, in /groups and in
 	// command replies. A local database has nothing to report.
 	virtual std::optional<std::string> UnavailableReason() const { return std::nullopt; }
 	// Runs on the sync thread for a player who logged in but is not in the cache: creates their row if
@@ -127,8 +127,12 @@ protected:
 		return {};
 	}
 
-	bool ReadAndApplySync()
+	// The return value still means retry after an overlapping write; complete means all three
+	// table reads succeeded and their snapshots were applied.
+	bool ReadAndApplySync(bool* complete = nullptr)
 	{
+		if (complete)
+			*complete = false;
 		std::uint64_t generation;
 		{
 			std::lock_guard lock(syncStateMutex_);
@@ -152,6 +156,8 @@ protected:
 			permissionPlayers.swap(*players);
 		if (tribes)
 			permissionTribes.swap(*tribes);
+		if (complete)
+			*complete = groups.has_value() && players.has_value() && tribes.has_value();
 		return true;
 	}
 

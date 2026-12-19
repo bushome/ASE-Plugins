@@ -1,6 +1,6 @@
 # Testing
 
-How the ArkShop and Permissions changes in this fork were tested. Updated 15 December 2026. Changes made after ArkShop 3.06 and Permissions 2.1 still need their rebuild and smoke test; see [docs/changes](docs/changes/README.md).
+How the ArkShop and Permissions changes in this fork were tested. Updated 17 December 2026. Changes made after ArkShop 3.06 and Permissions 2.1 still need their rebuild and smoke test; see [docs/changes](docs/changes/README.md).
 
 Every build runs on a separate ASE test server (Aquatica build) before it goes live, with the same mods and plugins as the live maps, including third-party plugins and a Tip4serv web store. The full environment (game build, API build, every plugin and its version) is in [AseApi-Aquatica's TESTING.md](https://github.com/bushome/AseApi-Aquatica/blob/main/TESTING.md). ArkShop 3.06 and Permissions 2.1 run on all 8 live maps.
 
@@ -57,6 +57,14 @@ Ported from the ASA fixes. Tested on the Aquatica test server on 1 December 2026
 - **SQLite (fresh file):** admin auto-add; timed-group extension, expiry and delayed activation; tribe groups; restart.
 
 All passed.
+
+### Parity follow-ups (17 December 2026)
+
+The stacked timed-reward bounds, kit capacity guard, MariaDB startup recovery, table-unavailable status and administrator-notice fixes are present in the parity work. Both source editions passed MSVC syntax checks for the outage/status and notification changes, plus the focused simulated sync (10 checks) and admin-notice (9 checks) tests. ASA live recovery was verified; the equivalent ASE functional coverage is still pending.
+
+- Confirm existing/new player login and admin-group preservation, pending timed-group extension, and Reload applying `ClusterSyncTime`.
+- Verify timed-reward stacking, overflow refusal, resumed rewards and kit-capacity refusal without point loss.
+- Verify cold-start outage recovery and post-recovery RCON writes; then rename an isolated test database while running, check `/groups`, RCON refusal and the red admin notice, restore the database, and check groups and writes again.
 
 ## C++20 builds
 

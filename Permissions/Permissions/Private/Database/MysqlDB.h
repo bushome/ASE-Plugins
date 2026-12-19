@@ -12,6 +12,7 @@
 #include <ctime>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 
 class MySql : public IDatabase
@@ -45,6 +46,8 @@ public:
 			{
 				db_.store(connection);
 				tables_ready_ = SetupTables(*connection);
+				if (!tables_ready_)
+					MarkUnavailable(std::string("couldn't create the Permissions tables: ") + connection->error_message());
 			}
 			else
 				MarkUnavailable(connection->open_error());
@@ -879,8 +882,13 @@ public:
 			db_.store(connection);
 		}
 
-		MarkAvailable();
-		return ReadAndApplySync();
+		// A successful ping does not mean the Permissions tables can be read. Keep the outage
+		// active until every table has been read and the snapshot applied.
+		bool complete = false;
+		const bool synced = ReadAndApplySync(&complete);
+		if (complete)
+			MarkAvailable();
+		return synced;
 	}
 
 	std::optional<std::string> UnavailableReason() const override
@@ -927,7 +935,7 @@ public:
 		}
 		catch (const std::exception& exception)
 		{
-			Log::GetLog()->error("({} {}) Unexpected DB error {}", __FILE__, __FUNCTION__, exception.what());
+			MarkUnavailable(fmt::format("{}: {}", __FUNCTION__, exception.what()));
 			return false;
 		}
 	}
@@ -938,7 +946,7 @@ public:
 
 		try
 		{
-			sync_db_.query(fmt::format("SELECT GroupName, Permissions FROM {};", table_groups_))
+			CheckedSelect(sync_db_, fmt::format("SELECT GroupName, Permissions FROM {};", table_groups_), 2)
 				.each([&pGroups](std::string groupName, std::string groupPermissions)
 					{
 						pGroups[groupName] = groupPermissions;
@@ -947,7 +955,7 @@ public:
 		}
 		catch (const std::exception& exception)
 		{
-			Log::GetLog()->error("({} {}) Unexpected DB error {}", __FILE__, __FUNCTION__, exception.what());
+			MarkUnavailable(fmt::format("{}: {}", __FUNCTION__, exception.what()));
 			return std::nullopt;
 		}
 
@@ -960,7 +968,7 @@ public:
 
 		try
 		{
-			sync_db_.query(fmt::format("SELECT SteamId, PermissionGroups, TimedPermissionGroups FROM {};", table_players_))
+			CheckedSelect(sync_db_, fmt::format("SELECT SteamId, PermissionGroups, TimedPermissionGroups FROM {};", table_players_), 3)
 				.each([&pPlayers](uint64 steam_id, std::string groups, std::string timedGroups)
 					{
 						pPlayers[steam_id] = CachedPermission(FString(groups), FString(timedGroups));
@@ -969,7 +977,7 @@ public:
 		}
 		catch (const std::exception& exception)
 		{
-			Log::GetLog()->error("({} {}) Unexpected DB error {}", __FILE__, __FUNCTION__, exception.what());
+			MarkUnavailable(fmt::format("{}: {}", __FUNCTION__, exception.what()));
 			return std::nullopt;
 		}
 
@@ -982,7 +990,7 @@ public:
 
 		try
 		{
-			sync_db_.query(fmt::format("SELECT TribeId, PermissionGroups, TimedPermissionGroups FROM {};", table_tribes_))
+			CheckedSelect(sync_db_, fmt::format("SELECT TribeId, PermissionGroups, TimedPermissionGroups FROM {};", table_tribes_), 3)
 				.each([&pTribes](int tribeId, std::string groups, std::string timedGroups)
 					{
 						pTribes[tribeId] = CachedPermission(FString(groups), FString(timedGroups));
@@ -991,7 +999,7 @@ public:
 		}
 		catch (const std::exception& exception)
 		{
-			Log::GetLog()->error("({} {}) Unexpected DB error {}", __FILE__, __FUNCTION__, exception.what());
+			MarkUnavailable(fmt::format("{}: {}", __FUNCTION__, exception.what()));
 			return std::nullopt;
 		}
 
@@ -1009,6 +1017,22 @@ public:
 	}
 
 private:
+	// ASE's mysql++11 wrapper returns a false result on query failure rather than throwing.
+	// A successful SELECT has column metadata even if it returned zero rows. A missing
+	// result must not be published as an empty permission cache or clear the outage status.
+	static daotk::mysql::results CheckedSelect(daotk::mysql::connection& connection,
+		const std::string& sql, unsigned int expected_columns)
+	{
+		auto result = connection.query(sql);
+		if (!result || result.fields() != expected_columns)
+		{
+			if (const auto code = connection.error_code(); code != 0)
+				throw std::runtime_error(fmt::format("MariaDB {}: {}", code, connection.error_message()));
+			throw std::runtime_error("Permissions SELECT returned no valid result set");
+		}
+		return result;
+	}
+
 	// Escapes a value for use inside '...' in a query (same set of characters as mysql_real_escape_string).
 	static std::string Esc(const std::string& in)
 	{
@@ -1087,10 +1111,11 @@ private:
 	// the cluster), then reads it back. Throws on a database error.
 	std::optional<CachedPermission> CreateAndReadPlayer(daotk::mysql::connection& connection, uint64 steam_id)
 	{
-		connection.query(fmt::format("INSERT IGNORE INTO {} (SteamId, PermissionGroups) VALUES ({}, 'Default,');", table_players_, steam_id));
+		if (!connection.query(fmt::format("INSERT IGNORE INTO {} (SteamId, PermissionGroups) VALUES ({}, 'Default,');", table_players_, steam_id)))
+			throw std::runtime_error(fmt::format("MariaDB {}: {}", connection.error_code(), connection.error_message()));
 
 		std::optional<CachedPermission> row;
-		connection.query(fmt::format("SELECT PermissionGroups, TimedPermissionGroups FROM {} WHERE SteamId = {};", table_players_, steam_id))
+		CheckedSelect(connection, fmt::format("SELECT PermissionGroups, TimedPermissionGroups FROM {} WHERE SteamId = {};", table_players_, steam_id), 2)
 			.each([&row](std::string groups, std::string timedGroups)
 				{
 					row.emplace(FString(groups), FString(timedGroups));

@@ -40,14 +40,10 @@ namespace Permissions::Hooks
 
 			const uint64 steam_id = ArkApi::IApiUtils::GetSteamIdFromController(player_controller);
 
-			// While the database can't be reached, tell each admin as they log in rather than leaving it to
-			// the server log.
-			if (const auto reason = database->UnavailableReason())
-			{
-				const FString notice(reason->c_str());
-				ArkApi::GetApiUtils().SendServerMessage(player_controller, FColorList::Red, L"{}", *notice);
+			// The game-thread timer delivers outage notices once the client can receive chat.
+			// Do not attempt admin group writes while the database is unavailable.
+			if (database->UnavailableReason())
 				return;
-			}
 
 			if (!IsPlayerInGroup(steam_id, "Admins"))
 			{

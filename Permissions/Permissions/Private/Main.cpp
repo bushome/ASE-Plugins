@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <fstream>
 #include <mutex>
@@ -166,7 +167,7 @@ namespace Permissions
 			return "Parsing error";
 		}
 
-		return database->RemovePlayerFromGroup(steam_id, group);
+		return Permissions::RemovePlayerFromGroup(steam_id, group);
 	}
 
 	void RemovePlayerFromGroupCmd(APlayerController* player_controller, FString* cmd, bool)
@@ -269,7 +270,7 @@ namespace Permissions
 			return "Parsing error";
 		}
 
-		return database->RemovePlayerFromTimedGroup(steam_id, group);
+		return Permissions::RemovePlayerFromTimedGroup(steam_id, group);
 	}
 
 	void RemovePlayerFromTimedGroupCmd(APlayerController* player_controller, FString* cmd, bool)
@@ -361,7 +362,7 @@ namespace Permissions
 			return "Parsing error";
 		}
 
-		return database->RemoveTribeFromGroup(tribe_id, group);
+		return Permissions::RemoveTribeFromGroup(tribe_id, group);
 	}
 
 	void RemoveTribeFromGroupCmd(APlayerController* player_controller, FString* cmd, bool)
@@ -464,7 +465,7 @@ namespace Permissions
 			return "Parsing error";
 		}
 
-		return database->RemoveTribeFromTimedGroup(tribe_id, group);
+		return Permissions::RemoveTribeFromTimedGroup(tribe_id, group);
 	}
 
 	void RemoveTribeFromTimedGroupCmd(APlayerController* player_controller, FString* cmd, bool)
@@ -498,7 +499,7 @@ namespace Permissions
 
 		const FString group = *parsed[1];
 
-		return database->AddGroup(group);
+		return Permissions::AddGroup(group);
 	}
 
 	void AddGroupCmd(APlayerController* player_controller, FString* cmd, bool)
@@ -532,7 +533,7 @@ namespace Permissions
 
 		const FString group = *parsed[1];
 
-		return database->RemoveGroup(group);
+		return Permissions::RemoveGroup(group);
 	}
 
 	void RemoveGroupCmd(APlayerController* player_controller, FString* cmd, bool)
@@ -568,7 +569,7 @@ namespace Permissions
 		const FString group = *parsed[1];
 		const FString permission = *parsed[2];
 
-		return database->GroupGrantPermission(group, permission);
+		return Permissions::GroupGrantPermission(group, permission);
 	}
 
 	void GroupGrantPermissionCmd(APlayerController* player_controller, FString* cmd, bool)
@@ -604,7 +605,7 @@ namespace Permissions
 		const FString group = *parsed[1];
 		const FString permission = *parsed[2];
 
-		return database->GroupRevokePermission(group, permission);
+		return Permissions::GroupRevokePermission(group, permission);
 	}
 
 	void GroupRevokePermissionCmd(APlayerController* player_controller, FString* cmd, bool)
@@ -939,10 +940,18 @@ namespace Permissions
 	// Everything Permissions registers or starts. Members are destroyed in reverse order: the
 	// commands and the timer are removed first, then the hooks, then the worker is stopped and
 	// joined. The database itself (Permissions::database) is reset after this in Plugin_Unload.
+	struct AdminOutageNotice
+	{
+		TWeakObjectPtr<APlayerController> player;
+		std::chrono::steady_clock::time_point due;
+		bool sent;
+	};
+
 	struct PluginState
 	{
 		SyncWorker sync;
 		Hooks::Installed hooks;
+		std::vector<AdminOutageNotice> outage_notices; // game thread only
 		std::vector<PluginGuards::Registration> registrations;
 	};
 
@@ -1042,8 +1051,54 @@ namespace Permissions
 		worker.wake.notify_one();
 	}
 
+	// Do not send during ClientNotifyAdmin: the client may still be loading, and the RPC
+	// is not guaranteed to fire on every reconnect. Track weak controller identities so a
+	// reconnect gets a fresh notice and no disconnected controller is retained.
+	void NotifyAdminsOfOutage()
+	{
+		if (!state || !database)
+			return;
+		auto& notices = state->outage_notices;
+		const auto reason = database->UnavailableReason();
+		if (!reason)
+		{
+			notices.clear(); // rearm for the next outage
+			return;
+		}
+		auto* world = ArkApi::GetApiUtils().GetWorld();
+		if (!world)
+			return;
+		const auto now = std::chrono::steady_clock::now();
+		std::vector<AdminOutageNotice> current;
+		for (auto controller : world->PlayerControllerListField())
+		{
+			auto* pc = static_cast<AShooterPlayerController*>(controller.Get());
+			if (!pc || !pc->PlayerStateField() || !pc->HasClientLoadedCurrentWorld())
+				continue;
+			const uint64 steam_id = ArkApi::IApiUtils::GetSteamIdFromController(pc);
+			const bool cached_admin = steam_id != 0 && database->GetPlayerGroups(steam_id).Contains(FString("Admins"));
+			if (!pc->bIsAdmin()() && !cached_admin)
+				continue;
+			const auto it = std::find_if(notices.begin(), notices.end(), [pc](const auto& entry)
+			{
+				auto player = entry.player; // SDK weak-pointer Get() is non-const
+				return player.Get() == pc;
+			});
+			auto& entry = current.emplace_back(it == notices.end() ?
+				AdminOutageNotice{controller, now + std::chrono::seconds(5), false} : *it);
+			if (!entry.sent && now >= entry.due)
+			{
+				const FString notice(reason->c_str());
+				ArkApi::GetApiUtils().SendServerMessage(pc, FColorList::Red, L"{}", *notice);
+				entry.sent = true;
+			}
+		}
+		notices = std::move(current); // forget disconnected or no-longer-admin players
+	}
+
 	void DatabaseSync()
 	{
+		PluginGuards::Guarded("Permissions outage notices", NotifyAdminsOfOutage, [] {});
 		if (!state || (!syncRetryPending && difftime(time(0), lastDatabaseSyncTime) < SyncFrequency))
 			return;
 		lastDatabaseSyncTime = time(0);
@@ -1063,6 +1118,7 @@ namespace Permissions
 	}
 
 	// Reads config.json. On failure, logs why and returns false, leaving the current settings untouched.
+	// Reload applies ClusterSyncTime only; database connection settings take effect at startup.
 	bool ReadConfig()
 	{
 		try
@@ -1082,7 +1138,9 @@ namespace Permissions
 				return false;
 			}
 
+			const int sync_frequency = (std::max)(loaded.value("ClusterSyncTime", 60), 20);
 			config = std::move(loaded);
+			SyncFrequency = sync_frequency;
 			return true;
 		}
 		catch (const std::exception& error)
@@ -1090,6 +1148,23 @@ namespace Permissions
 			Log::GetLog()->error("Can't read config.json: {}", error.what());
 			return false;
 		}
+	}
+
+	void ReloadConfig(APlayerController* player_controller, FString* /*unused*/, bool /*unused*/)
+	{
+		auto* shooter_controller = static_cast<AShooterPlayerController*>(player_controller);
+		if (ReadConfig())
+			ArkApi::GetApiUtils().SendServerMessage(shooter_controller, FColorList::Green, "Reloaded config");
+		else
+			ArkApi::GetApiUtils().SendServerMessage(shooter_controller, FColorList::Red, "Failed to reload config, kept the current settings");
+	}
+
+	void ReloadConfigRcon(RCONClientConnection* rcon_connection, RCONPacket* rcon_packet, UWorld* /*unused*/)
+	{
+		if (ReadConfig())
+			SendRconReply(rcon_connection, rcon_packet->Id, "Reloaded config");
+		else
+			SendRconReply(rcon_connection, rcon_packet->Id, "Failed to reload config, kept the current settings (see the Permissions log)");
 	}
 
 	bool UseMySqlBackend(const nlohmann::json& settings)
@@ -1132,10 +1207,6 @@ namespace Permissions
 
 		if (!ReadConfig())
 			throw std::runtime_error("Permissions requires a readable, valid config.json");
-
-		SyncFrequency = config.value("ClusterSyncTime", 60);
-		if (SyncFrequency < 20)
-			SyncFrequency = 20;
 
 		const bool use_mysql = UseMySqlBackend(config);
 		if (use_mysql)
@@ -1182,6 +1253,7 @@ namespace Permissions
 		registrations.push_back(PluginGuards::ConsoleCommand("Permissions.PlayerGroups", &PlayerGroupsCmd));
 		registrations.push_back(PluginGuards::ConsoleCommand("Permissions.GroupPermissions", &GroupPermissionsCmd));
 		registrations.push_back(PluginGuards::ConsoleCommand("Permissions.ListGroups", &ListGroupsCmd));
+		registrations.push_back(PluginGuards::ConsoleCommand("Permissions.Reload", &ReloadConfig));
 
 		registrations.push_back(PluginGuards::ConsoleCommand("Permissions.AddTribe", &AddTribeToGroupCmd));
 		registrations.push_back(PluginGuards::ConsoleCommand("Permissions.RemoveTribe", &RemoveTribeFromGroupCmd));
@@ -1200,6 +1272,7 @@ namespace Permissions
 		registrations.push_back(PluginGuards::RconCommand("Permissions.PlayerGroups", &PlayerGroupsRcon));
 		registrations.push_back(PluginGuards::RconCommand("Permissions.GroupPermissions", &GroupPermissionsRcon));
 		registrations.push_back(PluginGuards::RconCommand("Permissions.ListGroups", &ListGroupsRcon));
+		registrations.push_back(PluginGuards::RconCommand("Permissions.Reload", &ReloadConfigRcon));
 
 		registrations.push_back(PluginGuards::RconCommand("Permissions.AddTribe", &AddTribeToGroupRcon));
 		registrations.push_back(PluginGuards::RconCommand("Permissions.RemoveTribe", &RemoveTribeFromGroupRcon));
