@@ -5,6 +5,9 @@
   "MysqlPass":"pass",
   "MysqlDB":"arkdb",
   "MysqlPort":3306,
+  "MysqlPlayersTable":"Players",
+  "MysqlGroupsTable":"PermissionGroups",
+  "MysqlTribesTable":"TribePermissions",
   "DbPathOverride":"",
   "SqliteFastCommits":false,
   "ClusterSyncTime": 60

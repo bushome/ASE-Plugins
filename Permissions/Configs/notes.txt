@@ -10,3 +10,8 @@ SqliteFastCommits (SQLite only, default false): every group change is written to
 Important!! Do not use a DbPathOverride with SQLite if you run more than 1 server, it will not work and cause data access errors or data corruption.
 
 ClusterSyncTime controls how many seconds before it refreshes the player permissions from the database. Minimum is 20 seconds!
+
+Permissions.Reload (RCON/admin console) applies changes to ClusterSyncTime without restarting the game server. If the file cannot be read or the interval is invalid, the current interval is retained. Database connection, backend and table-name changes require a server restart.
+MysqlPlayersTable, MysqlGroupsTable and MysqlTribesTable are optional table-name overrides. Defaults are Players, PermissionGroups and TribePermissions. Keep existing database and table settings when upgrading.
+
+When MariaDB or required tables are unavailable, the plugin preserves the last available cached permission groups, refuses permission writes that cannot safely complete and notifies administrators. The /groups command and refused RCON commands explain the outage. The sync worker retries automatically; normal operation resumes when the connection and table reads succeed.
