@@ -333,3 +333,5 @@ ASALocalRun/
 **/Release
 /Permissions/Permissions/x64/Ark
 /Permissions/x64/Ark
+
+/Permissions/tests/*/out/
