@@ -1,0 +1,9 @@
+{
+  "FullName": "PermissionsProbe",
+  "Description": "ASE test server probe for Permissions 3.0 group change notifications and permission callbacks",
+  "Version": 1.0,
+  "MinApiVersion": 3.55,
+  "Dependencies": [
+    "Permissions"
+  ]
+}
