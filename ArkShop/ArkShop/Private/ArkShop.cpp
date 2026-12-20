@@ -824,7 +824,16 @@ void RegisterLogin(AShooterPlayerController* new_player)
 							const long long total_points = static_cast<long long>(high_points_amount) + points_amount;
 							if (total_points < (std::numeric_limits<int>::min)() ||
 								total_points > (std::numeric_limits<int>::max)())
+							{
+								// Once per server run: the same config would log this for every player on every interval
+								static bool warned = false;
+								if (!warned)
+								{
+									warned = true;
+									Log::GetLog()->warn("TimedPointsReward: stacked group amounts are out of range; no timed points are given until the config is fixed");
+								}
 								return;
+							}
 
 							high_points_amount = static_cast<int>(total_points);
 						}
