@@ -7,6 +7,8 @@
 #include <deque>
 #include <mutex>
 #include <stdexcept>
+#include <string>
+#include <unordered_set>
 
 struct PermissionCallback
 {
@@ -86,7 +88,19 @@ namespace Permissions
 		return true;
 	}
 
-	// A subscriber or callback belongs to another plugin: an exception from it is logged, not passed on
+	// A subscriber or callback belongs to another plugin: an exception from it is logged, not passed on.
+	// Logged once per name: a broken callback would otherwise fill the log on every group lookup.
+	std::unordered_set<std::string> reported_subscribers;
+
+	void ReportSubscriberError(const FString& name, const char* what)
+	{
+		const std::string key = name.ToString();
+		if (!reported_subscribers.insert(key).second)
+			return;
+		Log::GetLog()->warn("Permissions subscriber '{}' threw: {} (further errors from it are not logged)", key,
+			what ? what : "unknown exception");
+	}
+
 	template <typename F>
 	void CallSubscriber(const FString& name, F&& call)
 	{
@@ -96,11 +110,11 @@ namespace Permissions
 		}
 		catch (const std::exception& error)
 		{
-			Log::GetLog()->warn("Permissions subscriber '{}' threw: {}", name.ToString(), error.what());
+			ReportSubscriberError(name, error.what());
 		}
 		catch (...)
 		{
-			Log::GetLog()->warn("Permissions subscriber '{}' threw an unknown exception", name.ToString());
+			ReportSubscriberError(name, nullptr);
 		}
 	}
 
@@ -235,6 +249,7 @@ namespace Permissions
 			std::lock_guard lock(notifications_mutex);
 			queued_notifications.clear();
 		}
+		reported_subscribers.clear();
 		permissionGroupUpdatedSubscribers.clear();
 		permissionGroupUpdatedDetailedSubscribers.clear();
 		playerPermissionCallbacks.clear();
