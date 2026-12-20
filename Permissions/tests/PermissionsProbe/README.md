@@ -17,7 +17,7 @@ PermissionsProbe clear <SteamID>        remove the probe's callbacks and show th
 
 ## Checks
 
-Use a test player's SteamID and a test group.
+Use a test player's SteamID and a test tribe id. Create the test group first with `Permissions.AddGroup ProbeTest`.
 
 | Steps | Expected |
 |---|---|
@@ -25,8 +25,8 @@ Use a test player's SteamID and a test group.
 | `Permissions.Add <SteamID> ProbeTest` | `groups updated steam_id=<id> tribe_id=0` and `detailed ... group=ProbeTest added=true timed=false tribe_group=false` |
 | `Permissions.Remove <SteamID> ProbeTest` | the same with `added=false` |
 | `Permissions.AddTimed <SteamID> ProbeTest 1 0`, then `Permissions.RemoveTimed <SteamID> ProbeTest` | `timed=true`, added then removed |
-| Add a group to a test tribe, then remove it | `steam_id=0 tribe_id=<tribe>` and `tribe_group=true` |
-| Add the player to a group that doesn't exist | `groups updated` only, no `detailed` line (the change failed) |
+| `Permissions.AddTribe <TribeId> ProbeTest`, then `Permissions.RemoveTribe <TribeId> ProbeTest` | `steam_id=0 tribe_id=<tribe>` and `tribe_group=true` |
+| `Permissions.Add <SteamID> NoSuchGroup` | `groups updated` only, no `detailed` line (the change failed) |
 | `PermissionsProbe selfremove <SteamID>` | no crash; the self-removing callback runs once, the one after it runs, and the reply lists `ProbeGroup` in both lookups |
 | `PermissionsProbe throw <SteamID>` | no crash; the Permissions log has `Permissions subscriber 'PermissionsProbe.Throw' threw: ...` and the player's normal groups are still listed |
 | `PermissionsProbe clear <SteamID>`, then `plugins.unload PermissionsProbe` | groups back to normal, unload clean, no more probe log lines on group changes |
