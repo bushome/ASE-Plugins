@@ -7,12 +7,12 @@ Build Permissions first (its build output provides the 3.0 `Permissions.lib`), t
 (Ark | x64) from this folder. Copy `out\PermissionsProbe\` to `ArkApi\Plugins\` on a test server; it needs
 Permissions 3.0 loaded.
 
-Log lines start with `PermissionsProbe:`. RCON:
+Log lines start with `PermissionsProbe:`. The `selfremove` and `throw` tests remove their callbacks again when they finish. RCON:
 
 ```
 PermissionsProbe selfremove <SteamID>   a callback that removes itself during a group lookup, then one after it
 PermissionsProbe throw <SteamID>        a callback that throws during a group lookup
-PermissionsProbe clear <SteamID>        remove the probe's callbacks and show the groups again
+PermissionsProbe clear <SteamID>        remove any probe callbacks left over and show the groups again
 ```
 
 ## Checks
@@ -29,6 +29,6 @@ Use a test player's SteamID and a test tribe id. Create the test group first wit
 | `Permissions.Add <SteamID> NoSuchGroup` | `groups updated` only, no `detailed` line (the change failed) |
 | `PermissionsProbe selfremove <SteamID>` | no crash; the self-removing callback runs once, the one after it runs, and the reply lists `ProbeGroup` in both lookups |
 | `PermissionsProbe throw <SteamID>` | no crash; the Permissions log has `Permissions subscriber 'PermissionsProbe.Throw' threw: ...` and the player's normal groups are still listed |
-| `PermissionsProbe clear <SteamID>`, then `plugins.unload PermissionsProbe` | groups back to normal, unload clean, no more probe log lines on group changes |
+| `plugins.unload PermissionsProbe` | unload clean, no more probe log lines on group changes |
 
 Remove the probe when you're done.

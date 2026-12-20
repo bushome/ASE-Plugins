@@ -85,12 +85,15 @@ namespace
 				Permissions::AddPlayerPermissionCallback(self_remove, false, false, false, &SelfRemovingCallback);
 				Permissions::AddPlayerPermissionCallback(after, false, false, false, &AfterCallback);
 				reply = "selfremove: groups " + GroupList(steam_id) + " | again: " + GroupList(steam_id);
+				// Left registered, it would run (and log) on every group lookup on the server
+				RemoveProbeCallbacks();
 			}
 			else if (parts[1].Equals(L"throw", ESearchCase::IgnoreCase))
 			{
 				RemoveProbeCallbacks();
 				Permissions::AddPlayerPermissionCallback(thrower, false, false, false, &ThrowingCallback);
 				reply = "throw: groups " + GroupList(steam_id);
+				RemoveProbeCallbacks();
 			}
 			else if (parts[1].Equals(L"clear", ESearchCase::IgnoreCase))
 			{
