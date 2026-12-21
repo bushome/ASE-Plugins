@@ -454,6 +454,10 @@ namespace ArkShop::Kits
 
 			auto iter_value = iter.value();
 
+			// Not offered: buying or redeeming it gives ConfigError (warned about at load)
+			if (!iter_value.is_object() || KitGivesNothing(iter_value))
+				continue;
+
 			const int price = iter_value.value("Price", -1);
 
 			if (const int amount = GetKitAmount(steam_id, kit_name);
