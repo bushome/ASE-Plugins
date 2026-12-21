@@ -60,8 +60,9 @@ Aquatica test server, 20–21 December 2026, MariaDB, with ArkShopUI loaded (buy
 | 4.5 | Kit with empty `Items`, `Dinos`, `Commands` | Warning at load; redeem and buy give ConfigError, points unchanged. With ArkShopUI 1.31 the kit is absent from the shop window and the stash; `/kit` skips it |
 | 4.6 | Player's count for a kit at 2147483647, `/buykit` | Can't-buy message, points unchanged |
 | 4.7 | `StackRewards`, groups at 10 and 20 | +30 per interval. One group at 2147483647: nothing paid, one warning per server run (none after a relog). Back to 20: +30 again |
+| 4.8 | Cross-server window trade to an offline player (atomic transfer) | Works as expected. Extends case 18 |
 
-`TimedPointsReward.Enabled` and `Interval` apply to a player from their next login; a reload changes the amounts from the next interval. Not run on 4.0: a trade (atomic transfer) and a startup that fails part-way.
+`TimedPointsReward.Enabled` and `Interval` apply to a player from their next login; a reload changes the amounts from the next interval. Not run on 4.0: a startup that fails part-way.
 
 ## Permissions
 

@@ -31,4 +31,4 @@ Run on a test server, never live, with a copy of your database or a fresh one. O
 
 ## Testing
 
-35 in-game cases on MariaDB and then SQLite, including overflowing amounts, the amount limit, atomic spending, refunds and trades. All passed on 3.06. 4.0: purchases charged correctly and `TotalSpent` capped in the 4.0 test pass on 20–21 December 2026. The atomic transfer (trade) was not part of that pass. See [TESTING.md](../../TESTING.md#arkshop).
+35 in-game cases on MariaDB and then SQLite, including overflowing amounts, the amount limit, atomic spending, refunds and trades. All passed on 3.06. 4.0: purchases charged correctly and `TotalSpent` capped in the 4.0 test pass on 20–21 December 2026. A cross-server window trade to an offline player, which uses the atomic transfer, worked as expected (case 4.8). See [TESTING.md](../../TESTING.md#arkshop).
