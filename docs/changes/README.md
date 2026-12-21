@@ -2,7 +2,7 @@
 
 Each change made in this fork has a page here: the problem, what changed, what it means for server owners, and how it was tested. The repository [README](../../README.md) lists them in short; [TESTING.md](../../TESTING.md) has the test environment and the full results.
 
-"Since 3.06" or "Since 2.1" marks changes in those releases; "after" marks changes made since, which are in the source and in the next release.
+"Since" marks the release a change first shipped in: ArkShop 3.06 or 4.0, Permissions 2.1, 2.2 or 3.0. This fork's version numbers stay above upstream's, so a fork release never shares a number with an upstream one.
 
 New changes get a page here when they are added.
 
@@ -13,10 +13,12 @@ New changes get a page here when they are added.
 - [Kit data and database handling](arkshop-kit-data-and-database.md)
 - [Gacha, item stats and store checks](arkshop-items-and-store.md)
 - [Sell entries that give items or run commands](arkshop-sell-rewards.md)
+- [Config reads, Gacha resources, kits and timed rewards](arkshop-config-and-kits.md) (4.0)
 
 ## Permissions
 
 - [Permissions (ASE)](permissions-fixes.md)
+- [Group change notifications and safe callbacks](permissions-notifications-and-callbacks.md) (3.0)
 
 ## Repository
 

@@ -15,6 +15,14 @@ The AseApi-Aquatica release archives may include a Permissions build. The indepe
 
 Each change has its own page in [docs/changes](docs/changes/README.md) with the problem, the change and the test results.
 
+### ArkShop 4.0
+
+The fork's ArkShop moved to 4.0 so its version stays above upstream's (upstream released its own 3.06 on 16 December 2026). Everything listed under 3.06 below is included.
+
+- Config sections read in place, with missing sections treated as empty; `GachaResources` list form that fills the Gacha's slots in the order written; `TotalSpent` capped at the int maximum; kits that give nothing refused, warned about and hidden; kit count checked before charging; stacked timed rewards bounded. [Details](docs/changes/arkshop-config-and-kits.md)
+
+When upgrading, replace `ArkShop.dll` and `PluginInfo.json` (the server shows the version from `PluginInfo.json`) and keep your own `config.json`.
+
 ### ArkShop 3.06
 
 - Amounts that overflowed are refused, `MaxAmountPerCommand` limit, points spent in one statement, refunds when delivery fails, atomic point transfers. [Details](docs/changes/arkshop-points-and-trades.md)
@@ -22,6 +30,10 @@ Each change has its own page in [docs/changes](docs/changes/README.md) with the 
 - Unreadable kit data never saved over; no more duplicate player rows on SQLite; MySQL errors logged and the connection retried; MariaDB Connector/C 3.4.11 and SQLite 3.54.1. [Details](docs/changes/arkshop-kit-data-and-database.md)
 - Gacha resource offset, item stats, store checks on `/buykit` and `/sell`, Discord posts, kit quality and experience amounts. [Details](docs/changes/arkshop-items-and-store.md)
 - Sell entries that give items (`Gives`) or run commands (`Commands`), rolled back if they can't complete. [Details](docs/changes/arkshop-sell-rewards.md)
+
+### Permissions 3.0
+
+- Group change notifications for other plugins (the ASA exports, keyed by SteamID); permission callbacks that remove themselves or throw no longer endanger the server; tribe groups check the world. Plugins built for 2.x keep working. [Details](docs/changes/permissions-notifications-and-callbacks.md)
 
 ### Permissions 2.2
 

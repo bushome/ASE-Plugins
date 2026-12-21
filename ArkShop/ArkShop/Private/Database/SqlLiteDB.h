@@ -228,7 +228,8 @@ public:
 		try
 		{
 			std::lock_guard<std::mutex> lock(db_mutex_);
-			db_ << "UPDATE Players SET TotalSpent = MAX(TotalSpent + ?, 0) WHERE SteamId = ?;" << amount << steam_id;
+			db_ << "UPDATE Players SET TotalSpent = MIN(MAX(COALESCE(TotalSpent, 0) + ?, 0), ?) WHERE SteamId = ?;"
+				<< amount << (std::numeric_limits<int>::max)() << steam_id;
 		}
 		catch (const sqlite::sqlite_exception& exception)
 		{
@@ -246,7 +247,8 @@ public:
 		try
 		{
 			std::lock_guard<std::mutex> lock(db_mutex_);
-			db_ << "SELECT TotalSpent FROM Players WHERE SteamId = ?;" << steam_id >> points;
+			db_ << "SELECT MIN(MAX(COALESCE(TotalSpent, 0), 0), ?) FROM Players WHERE SteamId = ?;"
+				<< (std::numeric_limits<int>::max)() << steam_id >> points;
 		}
 		catch (const sqlite::sqlite_exception& exception)
 		{
@@ -294,8 +296,8 @@ private:
 
 	bool Debit(uint64 steam_id, int amount)
 	{
-		db_ << "UPDATE Players SET Points = Points - ?, TotalSpent = COALESCE(TotalSpent, 0) + ? "
-			"WHERE SteamId = ? AND Points >= ?;" << amount << amount << steam_id << amount;
+		db_ << "UPDATE Players SET Points = Points - ?, TotalSpent = MIN(MAX(COALESCE(TotalSpent, 0), 0) + ?, ?) "
+			"WHERE SteamId = ? AND Points >= ?;" << amount << amount << (std::numeric_limits<int>::max)() << steam_id << amount;
 		return sqlite3_changes(db_.connection().get()) == 1;
 	}
 

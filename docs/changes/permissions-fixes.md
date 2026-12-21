@@ -1,6 +1,6 @@
 # Permissions (ASE)
 
-**Plugin:** Permissions (ASE) · **Category:** bug fixes and reliability · **Versions:** 2.1–2.2
+**Plugin:** Permissions (ASE) · **Category:** bug fixes and reliability · **Versions:** 2.1–2.2 (3.0 additions: [notifications and callbacks](permissions-notifications-and-callbacks.md))
 
 Ported from the [ASA Permissions fixes](https://github.com/bushome/ASA-Plugins/blob/master/docs/changes/README.md#permissions), which have the full write-ups:
 
@@ -35,4 +35,4 @@ Run on a test server. The steps are the same as for the ASA Permissions; see [th
 
 On the Aquatica test server, on both backends: MySQL boot, `AddGroup`, `AddTimed`, `Add`, `Remove`, `PlayerGroups`, groups kept across a restart; SQLite (fresh file) admin auto-add, timed-group extension, expiry and delayed activation, tribe groups, restart. All passed on 2.1.
 
-The 2.2 source changes were verified on Aquatica on 18–19 December 2026: MariaDB unavailable at startup and during runtime, isolated database loss and restoration (including the ASE-specific failed-query correction), cached group preservation, refused writes, automatic recovery, delayed timed-group extension, valid and invalid reload, SQLite group persistence, and normal server shutdown during an outage. The first client login during the cold-start test crashed, then the second succeeded; its cause was not determined. The version-stamped DLL and release archive were verified; the final runtime smoke check is pending. Pre-Aquatica and official API runtime verification of this particular release is not claimed. See [TESTING.md](../../TESTING.md#permissions).
+The 2.2 source changes were verified on Aquatica on 18–19 December 2026: MariaDB unavailable at startup and during runtime, isolated database loss and restoration (including the ASE-specific failed-query correction), cached group preservation, refused writes, automatic recovery, delayed timed-group extension, valid and invalid reload, SQLite group persistence, and normal server shutdown during an outage. The first client login during the cold-start test crashed, then the second succeeded; its cause was not determined. The version-stamped DLL and release archive were checked for their version metadata; the functional results come from the runtime-identical build before it, and the maintainer did not require them to be repeated. Pre-Aquatica and official API runtime verification of this particular release is not claimed. See [TESTING.md](../../TESTING.md#permissions).

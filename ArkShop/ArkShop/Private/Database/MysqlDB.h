@@ -249,8 +249,9 @@ public:
 			}
 
 			TradeQuery(fmt::format(
-				"UPDATE {} SET Points = Points - {}, TotalSpent = COALESCE(TotalSpent, 0) + {} WHERE SteamId = {} AND Points >= {};",
-				table_players_, amount, amount, sender, amount));
+				"UPDATE {} SET Points = Points - {}, TotalSpent = LEAST(GREATEST(CAST(COALESCE(TotalSpent, 0) AS SIGNED), 0) + {}, {}) "
+				"WHERE SteamId = {} AND Points >= {};",
+				table_players_, amount, amount, (std::numeric_limits<int>::max)(), sender, amount));
 			if (mysql_affected_rows(trade_db_) != 1)
 			{
 				TradeQuery("ROLLBACK");
@@ -283,7 +284,9 @@ public:
 
 		try
 		{
-			return Query(fmt::format("UPDATE {} SET TotalSpent = GREATEST(TotalSpent + {}, 0) WHERE SteamId = {};", table_players_, amount, steam_id));
+			// 64-bit arithmetic, kept within [0, INT_MAX] so a large total never makes the update fail
+			return Query(fmt::format("UPDATE {} SET TotalSpent = LEAST(GREATEST(CAST(COALESCE(TotalSpent, 0) AS SIGNED) + {}, 0), {}) WHERE SteamId = {};",
+				table_players_, amount, (std::numeric_limits<int>::max)(), steam_id));
 		}
 		catch (const std::exception& exception)
 		{
@@ -298,7 +301,8 @@ public:
 
 		try
 		{
-			auto result = Query(fmt::format("SELECT TotalSpent FROM {} WHERE SteamId = {};", table_players_, steam_id));
+			auto result = Query(fmt::format("SELECT LEAST(GREATEST(CAST(COALESCE(TotalSpent, 0) AS SIGNED), 0), {}) FROM {} WHERE SteamId = {};",
+				(std::numeric_limits<int>::max)(), table_players_, steam_id));
 			if (!result || !result.get_value(points))
 				points = 0;
 		}

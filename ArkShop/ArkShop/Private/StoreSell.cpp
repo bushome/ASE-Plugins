@@ -367,7 +367,7 @@ namespace ArkShop::StoreSell
 
 		if (DBHelper::IsPlayerExists(steam_id))
 		{
-			auto items_list = config.value("SellItems", nlohmann::json::object());
+			const auto& items_list = ArkShop::ConfigSection(ArkShop::config, "SellItems");
 
 			auto item_entry_iter = items_list.find(item_id.ToString());
 			if (item_entry_iter == items_list.end())
@@ -377,7 +377,7 @@ namespace ArkShop::StoreSell
 				return false;
 			}
 
-			auto item_entry = item_entry_iter.value();
+			const auto& item_entry = item_entry_iter.value();
 
 			const std::string type = item_entry.value("Type", "");
 
@@ -469,11 +469,11 @@ namespace ArkShop::StoreSell
 			return;
 		}
 
-		auto items_list = config.value("SellItems", nlohmann::json::object());
+		const auto& items_list = ArkShop::ConfigSection(ArkShop::config, "SellItems");
 
 		const int items_per_page = GetItemsPerPage();
-		const float display_time = config["General"].value("ShopDisplayTime", 15.0f);
-		const float text_size = config["General"].value("ShopTextSize", 1.3f);
+		const float display_time = ArkShop::ConfigSection(ArkShop::config, "General").value("ShopDisplayTime", 15.0f);
+		const float text_size = ArkShop::ConfigSection(ArkShop::config, "General").value("ShopTextSize", 1.3f);
 
 		// 64-bit: a large page number used to wrap around
 		const long long start_index_64 = static_cast<long long>(page) * items_per_page;
@@ -496,7 +496,7 @@ namespace ArkShop::StoreSell
 				break;
 			}
 
-			auto item = iter.value();
+			const auto& item = iter.value();
 
 			const int price = item.value("Price", 0);
 			const std::string type = item.value("Type", "");

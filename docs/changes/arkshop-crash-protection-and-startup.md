@@ -1,6 +1,6 @@
 # ArkShop: crash protection, startup and reload
 
-**Plugin:** ArkShop (ASE) · **Category:** bug fixes · **Since:** 3.06, startup rework after 3.06
+**Plugin:** ArkShop (ASE) · **Category:** bug fixes · **Since:** 3.06, startup rework in 4.0
 
 ## Problems
 
@@ -15,7 +15,7 @@
 - The login hook reads the timed reward settings without changing the config and always calls the original game function; a non-positive interval is logged and skipped.
 - `/shop`, `/shopfind` and `/shopsell` read `Price`, `Type` and `Level` with defaults; `ItemsPerPage` below 1 falls back to 20.
 - `ArkShop.Reload` parses into a copy and swaps it in only on success.
-- After 3.06, startup runs from `Plugin_Init` and is rolled back if it fails part-way: everything already registered is removed and the plugin doesn't load, with the reason in the log. Before the shop starts, SQLite player records are checked: identical duplicate rows are removed after a backup copy of the database is written next to it (`.before-dedupe`), and conflicting duplicates stop the plugin with the backup path in the log.
+- In 4.0, startup runs from `Plugin_Init` and is rolled back if it fails part-way: everything already registered is removed and the plugin doesn't load, with the reason in the log. Before the shop starts, SQLite player records are checked: identical duplicate rows are removed after a backup copy of the database is written next to it (`.before-dedupe`), and conflicting duplicates stop the plugin with the backup path in the log.
 - Export ordinals are pinned in `ArkShop.def` to the order of the official release (1–18), with `RefundPoints` at 19, `ArkShop_TransferPoints` at 20 and `Plugin_Init` at 21.
 
 ## How to verify it yourself
@@ -31,4 +31,4 @@ Run on a test server, never live, with a copy of your database or a fresh one. O
 
 ## Testing
 
-3.06: covered by the 35 in-game cases, including reload with a syntax error, boot with a missing config and the SQLite duplicate-row clean-up with its backup. The startup rework after 3.06 still needs its rebuild and smoke test on the test server. See [TESTING.md](../../TESTING.md#arkshop).
+3.06: covered by the 35 in-game cases, including reload with a syntax error, boot with a missing config and the SQLite duplicate-row clean-up with its backup. 4.0: the reworked startup booted and reloaded normally throughout the 4.0 test pass on 20–21 December 2026, on MariaDB and SQLite. A startup that fails part-way was not re-run on 4.0. See [TESTING.md](../../TESTING.md#arkshop).

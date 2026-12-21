@@ -77,6 +77,8 @@ namespace Permissions
 		TArray<FString> groups;
 		if (tribeData) {
 			auto world = ArkApi::GetApiUtils().GetWorld();
+			if (!world)
+				return groups;
 			auto tribeId = tribeData->TribeIDField();
 			auto Tribemates = tribeData->MembersPlayerDataIDField();
 			const auto& player_controllers = world->PlayerControllerListField();
@@ -1099,6 +1101,7 @@ namespace Permissions
 	void DatabaseSync()
 	{
 		PluginGuards::Guarded("Permissions outage notices", NotifyAdminsOfOutage, [] {});
+		DrainPermissionNotifications();
 		if (!state || (!syncRetryPending && difftime(time(0), lastDatabaseSyncTime) < SyncFrequency))
 			return;
 		lastDatabaseSyncTime = time(0);
@@ -1293,6 +1296,8 @@ extern "C" __declspec(dllexport) void Plugin_Init()
 	if (Permissions::state)
 		return;
 
+	Permissions::SetPermissionCallbackThread();
+
 	// Plugin_Init is extern "C", so no exception may leave it. A failed startup is logged and rolled
 	// back here instead: Load's local state has already removed its registrations and joined the
 	// worker, and the database is closed. The plugin then stays loaded but inactive.
@@ -1301,6 +1306,7 @@ extern "C" __declspec(dllexport) void Plugin_Init()
 		Permissions::state = Permissions::Load();
 	}, []
 	{
+		Permissions::ClearPermissionCallbacks();
 		Permissions::database.reset();
 	});
 }
@@ -1309,5 +1315,6 @@ extern "C" __declspec(dllexport) void Plugin_Unload()
 {
 	// Removes the commands, timer and hooks, then stops and joins the sync worker.
 	Permissions::state.reset();
+	Permissions::ClearPermissionCallbacks();
 	Permissions::database.reset();
 }

@@ -17,6 +17,7 @@
 [Dd]ebug/
 [Dd]ebugPublic/
 [Rr]eleases/
+x64/
 x86/
 bld/
 [Bb]in/
@@ -332,3 +333,5 @@ ASALocalRun/
 **/Release
 /Permissions/Permissions/x64/Ark
 /Permissions/x64/Ark
+
+/Permissions/tests/*/out/

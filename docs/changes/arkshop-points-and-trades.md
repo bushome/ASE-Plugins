@@ -1,6 +1,6 @@
 # ArkShop: amounts, points and trades
 
-**Plugin:** ArkShop (ASE) · **Category:** bug fixes (security) · **Since:** 3.06, trade and rollback changes after 3.06
+**Plugin:** ArkShop (ASE) · **Category:** bug fixes (security) · **Since:** 3.06, trade and rollback changes in 4.0
 
 ## Problems
 
@@ -14,7 +14,7 @@
 - Spending checks the balance in the same statement (MySQL and SQLite) and succeeds only if one row changed. `TotalSpent` is added after the spend and counted on SQLite too.
 - A missing player reads as 0 points.
 - New exported `RefundPoints`: a quiet add that reverts `TotalSpent`, used when a dino, kit or trade fails after the points were taken. Every blueprint is resolved, and commands formatted, before anything is spent.
-- After 3.06, a point transfer is atomic: both balances change or neither does. The exported `ArkShop_TransferPoints` gives the shop UI the same transfer.
+- In 4.0, a point transfer is atomic: both balances change or neither does. The exported `ArkShop_TransferPoints` gives the shop UI the same transfer.
 
 ## Reproduction
 
@@ -31,4 +31,4 @@ Run on a test server, never live, with a copy of your database or a fresh one. O
 
 ## Testing
 
-35 in-game cases on MariaDB and then SQLite, including overflowing amounts, the amount limit, atomic spending, refunds and trades. All passed on 3.06. The atomic transfer after 3.06 still needs its rebuild and smoke test on the test server. See [TESTING.md](../../TESTING.md#arkshop).
+35 in-game cases on MariaDB and then SQLite, including overflowing amounts, the amount limit, atomic spending, refunds and trades. All passed on 3.06. 4.0: purchases charged correctly and `TotalSpent` capped in the 4.0 test pass on 20–21 December 2026. The atomic transfer (trade) was not part of that pass. See [TESTING.md](../../TESTING.md#arkshop).

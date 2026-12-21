@@ -482,10 +482,20 @@ bool HandleStryder(APrimalDinoCharacter* dino, int stryderhead, int stryderchest
 	return true;
 }
 
+// GachaResources replaces the Gacha's resource slots in order: slot 1 is its rare resource, then the
+// uncommon and common ones. Two forms are accepted:
+//   array (recommended): [ { "Blueprint": "...", "Quantity": 60 }, ... ] fills the slots in the order written
+//   object (older form): { "Blueprint'...'": 60, ... } fills them in alphabetical order of the blueprint paths,
+//                        because the config parser keeps object keys sorted
 void HandleGacha(APrimalDinoCharacter* dino, nlohmann::json resourceOverrides)
 {
-	if (resourceOverrides.empty())
+	if (resourceOverrides.is_null() || resourceOverrides.empty() || resourceOverrides == "")
 		return;
+	if (!resourceOverrides.is_array() && !resourceOverrides.is_object())
+	{
+		Log::GetLog()->error("({} {}) Ignoring GachaResources: expected a list of {{\"Blueprint\", \"Quantity\"}} entries", __FILE__, __FUNCTION__);
+		return;
+	}
 
 	struct Gacha_ResourceStruct
 	{
@@ -493,20 +503,71 @@ void HandleGacha(APrimalDinoCharacter* dino, nlohmann::json resourceOverrides)
 		float BaseQuantity;
 	};
 
-	TArray<Gacha_ResourceStruct> overrides;
-	for (auto Iter = resourceOverrides.begin(); Iter != resourceOverrides.end(); ++Iter)
+	struct Entry
 	{
-		// Runs after the points were taken: skip a bad entry instead of throwing or writing a null class
-		FString resource_blueprint(Iter.key());
-		UClass* resource_class = UVictoryCore::BPLoadClass(&resource_blueprint);
-		if (resource_class == nullptr || !Iter.value().is_number())
+		std::string label;     // for log lines
+		std::string blueprint;
+		const nlohmann::json* quantity;
+	};
+
+	std::vector<Entry> entries;
+	if (resourceOverrides.is_array())
+	{
+		int position = 0;
+		for (const auto& item : resourceOverrides)
 		{
-			Log::GetLog()->error("({} {}) Skipping GachaResources entry {}: blueprint can't be loaded or amount isn't a number",
-				__FILE__, __FUNCTION__, Iter.key());
+			++position;
+			const std::string label = "#" + std::to_string(position);
+			if (!item.is_object())
+			{
+				Log::GetLog()->error("({} {}) Skipping GachaResources entry {}: expected {{\"Blueprint\", \"Quantity\"}}", __FILE__, __FUNCTION__, label);
+				continue;
+			}
+			const auto blueprint = item.find("Blueprint");
+			const auto quantity = item.find("Quantity");
+			if (blueprint == item.end() || !blueprint->is_string() || quantity == item.end())
+			{
+				Log::GetLog()->error("({} {}) Skipping GachaResources entry {}: needs a Blueprint string and a Quantity", __FILE__, __FUNCTION__, label);
+				continue;
+			}
+			entries.push_back(Entry{ label + " " + blueprint->get<std::string>(), blueprint->get<std::string>(), &*quantity });
+		}
+	}
+	else
+	{
+		for (auto Iter = resourceOverrides.begin(); Iter != resourceOverrides.end(); ++Iter)
+			entries.push_back(Entry{ Iter.key(), Iter.key(), &Iter.value() });
+	}
+
+	TArray<Gacha_ResourceStruct> overrides;
+	for (const auto& entry : entries)
+	{
+		// This runs after payment. Skip invalid quantities and classes before updating the dino's resource list.
+		if (!entry.quantity->is_number())
+		{
+			Log::GetLog()->error("({} {}) Skipping GachaResources entry {}: amount must be a number",
+				__FILE__, __FUNCTION__, entry.label);
 			continue;
 		}
 
-		overrides.Emplace(Gacha_ResourceStruct{ resource_class, Iter.value().get<float>() });
+		const double amount = entry.quantity->get<double>();
+		if (!(amount >= (std::numeric_limits<float>::lowest)() && amount <= (std::numeric_limits<float>::max)()))
+		{
+			Log::GetLog()->error("({} {}) Skipping GachaResources entry {}: amount is outside the finite float range",
+				__FILE__, __FUNCTION__, entry.label);
+			continue;
+		}
+
+		FString resource(entry.blueprint.c_str());
+		UClass* resource_class = UVictoryCore::BPLoadClass(&resource);
+		if (resource_class == nullptr)
+		{
+			Log::GetLog()->error("({} {}) Skipping GachaResources entry {}: blueprint could not be loaded",
+				__FILE__, __FUNCTION__, entry.label);
+			continue;
+		}
+
+		overrides.Emplace(Gacha_ResourceStruct{ resource_class, static_cast<float>(amount) });
 	}
 
 	UProperty* resourceProduction = dino->FindProperty(FName("ResourceProduction", EFindName::FNAME_Find));
@@ -517,6 +578,10 @@ void HandleGacha(APrimalDinoCharacter* dino, nlohmann::json resourceOverrides)
 			auto* currentList = reinterpret_cast<TArray<Gacha_ResourceStruct>*>(reinterpret_cast<char*>(dino) + resourceProduction->Offset_InternalField());
 			if (currentList)
 			{
+				if (overrides.Num() > currentList->Num())
+					Log::GetLog()->warn("({} {}) GachaResources has {} valid entries but this Gacha has {} resource slots; the extra entries are ignored",
+						__FILE__, __FUNCTION__, overrides.Num(), currentList->Num());
+
 				int counter = 0;
 				for (auto Iter = currentList->CreateIterator(); Iter; ++Iter)
 				{
@@ -557,11 +622,11 @@ bool ArkShop::GiveDino(AShooterPlayerController* player_controller, int level, b
 				dino->bIsFemale() = true;
 		}
 
-		if (!PreventCryo && ArkShop::config["General"].value("GiveDinosInCryopods", false))
+		if (!PreventCryo && ArkShop::ConfigSection(ArkShop::config, "General").value("GiveDinosInCryopods", false))
 		{
-			bool Modded = config["General"].value("UseSoulTraps", false);
+			bool Modded = ArkShop::ConfigSection(ArkShop::config, "General").value("UseSoulTraps", false);
 
-			FString cryo = FString(ArkShop::config["General"].value("CryoItemPath", "Blueprint'/Game/Extinction/CoreBlueprints/Weapons/PrimalItem_WeaponEmptyCryopod.PrimalItem_WeaponEmptyCryopod'"));
+			FString cryo = FString(ArkShop::ConfigSection(ArkShop::config, "General").value("CryoItemPath", "Blueprint'/Game/Extinction/CoreBlueprints/Weapons/PrimalItem_WeaponEmptyCryopod.PrimalItem_WeaponEmptyCryopod'"));
 			if (Modded)
 				cryo = FString("Blueprint'/Game/Mods/DinoStorage2/SoulTrap_DS.SoulTrap_DS'");
 			if (cryo.IsEmpty())
@@ -571,7 +636,7 @@ bool ArkShop::GiveDino(AShooterPlayerController* player_controller, int level, b
 			UPrimalItem* item = UPrimalItem::AddNewItem(cryo_class, nullptr, false, false, 0, false, 0, false, 0, false, nullptr, 0, false, false);
 			if (item)
 			{
-				if (ArkShop::config["General"].value("CryoLimitedTime", false) && !Modded)
+				if (ArkShop::ConfigSection(ArkShop::config, "General").value("CryoLimitedTime", false) && !Modded)
 					item->AddItemDurability((item->ItemDurabilityField() - 3600) * -1);
 
 				if (Modded)
@@ -616,7 +681,7 @@ bool ArkShop::ShouldPreventStoreUse(AShooterPlayerController* player_controller)
 		AShooterCharacter* character = player_controller->GetPlayerCharacter();
 
 		//Noglin Buff Cache Controlling Player
-		if (config["General"].value("PreventUseNoglin", true) && !NoglinBuffClass)
+		if (ArkShop::ConfigSection(ArkShop::config, "General").value("PreventUseNoglin", true) && !NoglinBuffClass)
 		{
 			try
 			{
@@ -630,7 +695,7 @@ bool ArkShop::ShouldPreventStoreUse(AShooterPlayerController* player_controller)
 		}
 
 		//Noglin Buff Cache Controlled Player
-		if (config["General"].value("PreventUseNoglin", true) && !NoglinBuffClass2)
+		if (ArkShop::ConfigSection(ArkShop::config, "General").value("PreventUseNoglin", true) && !NoglinBuffClass2)
 		{
 			try
 			{
@@ -644,7 +709,7 @@ bool ArkShop::ShouldPreventStoreUse(AShooterPlayerController* player_controller)
 		}
 
 		//Noglin Buff Cache Controlled Dino
-		if (config["General"].value("PreventUseNoglin", true) && !NoglinBuffClass3)
+		if (ArkShop::ConfigSection(ArkShop::config, "General").value("PreventUseNoglin", true) && !NoglinBuffClass3)
 		{
 			try
 			{
@@ -658,16 +723,16 @@ bool ArkShop::ShouldPreventStoreUse(AShooterPlayerController* player_controller)
 		}
 
 		// A class that didn't load stays null: don't ask HasBuff about nullptr
-		if (!preventBuying && config["General"].value("PreventUseNoglin", true) &&
+		if (!preventBuying && ArkShop::ConfigSection(ArkShop::config, "General").value("PreventUseNoglin", true) &&
 			((NoglinBuffClass && character->HasBuff(NoglinBuffClass, true)) ||
 				(NoglinBuffClass2 && character->HasBuff(NoglinBuffClass2, true)) ||
 				(NoglinBuffClass3 && character->HasBuff(NoglinBuffClass3, true))))
 			preventBuying = true;
 
-		if (!preventBuying && config["General"].value("PreventUseUnconscious", true) && !character->IsConscious())
+		if (!preventBuying && ArkShop::ConfigSection(ArkShop::config, "General").value("PreventUseUnconscious", true) && !character->IsConscious())
 			preventBuying = true;
 
-		if (!preventBuying && config["General"].value("PreventUseHandcuffed", true) && character->CurrentWeaponField() && character->CurrentWeaponField()->AssociatedPrimalItemField())
+		if (!preventBuying && ArkShop::ConfigSection(ArkShop::config, "General").value("PreventUseHandcuffed", true) && character->CurrentWeaponField() && character->CurrentWeaponField()->AssociatedPrimalItemField())
 		{
 			FString WeaponName;
 			character->CurrentWeaponField()->AssociatedPrimalItemField()->GetItemName(&WeaponName, false, true, nullptr);
@@ -675,7 +740,7 @@ bool ArkShop::ShouldPreventStoreUse(AShooterPlayerController* player_controller)
 				preventBuying = true;
 		}
 
-		if (!preventBuying && config["General"].value("PreventUseCarried", true) && character->bIsCarried()())
+		if (!preventBuying && ArkShop::ConfigSection(ArkShop::config, "General").value("PreventUseCarried", true) && character->bIsCarried()())
 			preventBuying = true;
 	}
 
@@ -717,8 +782,8 @@ void RegisterLogin(AShooterPlayerController* new_player)
 	}
 
 	// Read without modifying the config: a missing section or key used to throw on every login
-	const nlohmann::json general = ArkShop::config.value("General", nlohmann::json::object());
-	const nlohmann::json rewards = general.value("TimedPointsReward", nlohmann::json::object());
+	const auto& general = ArkShop::ConfigSection(ArkShop::config, "General");
+	const auto& rewards = ArkShop::ConfigSection(general, "TimedPointsReward");
 
 	const bool rewards_enabled = rewards.value("Enabled", false);
 	if (rewards_enabled)
@@ -734,9 +799,8 @@ void RegisterLogin(AShooterPlayerController* new_player)
 			FString::Format("Points_{}", steam_id), steam_id, [steam_id]()
 			{
 				// The config may have been reloaded since login
-				const nlohmann::json reward_config = ArkShop::config.value("General", nlohmann::json::object())
-					.value("TimedPointsReward", nlohmann::json::object());
-				const nlohmann::json groups_map = reward_config.value("Groups", nlohmann::json::object());
+				const auto& reward_config = ArkShop::ConfigSection(ArkShop::ConfigSection(ArkShop::config, "General"), "TimedPointsReward");
+				const auto& groups_map = ArkShop::ConfigSection(reward_config, "Groups");
 
 				const bool stack_rewards = reward_config.value("StackRewards", false);
 
@@ -757,7 +821,21 @@ void RegisterLogin(AShooterPlayerController* new_player)
 						}
 						else
 						{
-							high_points_amount += points_amount;
+							const long long total_points = static_cast<long long>(high_points_amount) + points_amount;
+							if (total_points < (std::numeric_limits<int>::min)() ||
+								total_points > (std::numeric_limits<int>::max)())
+							{
+								// Once per server run: the same config would log this for every player on every interval
+								static bool warned = false;
+								if (!warned)
+								{
+									warned = true;
+									Log::GetLog()->warn("TimedPointsReward: stacked group amounts are out of range; no timed points are given until the config is fixed");
+								}
+								return;
+							}
+
+							high_points_amount = static_cast<int>(total_points);
 						}
 					}
 				}
@@ -799,6 +877,17 @@ FString ArkShop::GetText(const std::string& str, const std::string& fallback)
 	}
 
 	return FString(ArkApi::Tools::Utf8Decode(fallback));
+}
+
+const nlohmann::json& ArkShop::ConfigSection(const nlohmann::json& parent, const char* key)
+{
+	static const nlohmann::json empty = nlohmann::json::object();
+
+	if (!parent.is_object())
+		return empty;
+
+	const auto iter = parent.find(key);
+	return iter != parent.end() && iter->is_object() ? *iter : empty;
 }
 
 int ArkShop::GetItemsPerPage()
@@ -1045,6 +1134,7 @@ void ReadConfig()
 	}
 
 	ArkShop::config = std::move(new_config);
+	ArkShop::Kits::WarnEmptyKits();
 }
 
 void ReloadConfig(APlayerController* player_controller, FString* /*unused*/, bool /*unused*/)
@@ -1098,8 +1188,8 @@ void ShowHelp(AShooterPlayerController* player_controller, FString* /*unused*/, 
 	const FString help = ArkShop::GetText("HelpMessage");
 	if (help != ArkApi::Tools::Utf8Decode("No message").c_str())
 	{
-		const float display_time = ArkShop::config["General"].value("ShopDisplayTime", 15.0f);
-		const float text_size = ArkShop::config["General"].value("ShopTextSize", 1.3f);
+		const float display_time = ArkShop::ConfigSection(ArkShop::config, "General").value("ShopDisplayTime", 15.0f);
+		const float text_size = ArkShop::ConfigSection(ArkShop::config, "General").value("ShopTextSize", 1.3f);
 		ArkApi::GetApiUtils().SendNotification(player_controller, FColorList::Green, text_size, display_time, nullptr,
 			*help);
 	}
@@ -1130,7 +1220,7 @@ void Load()
 
 	try
 	{
-		const auto& mysql_conf = ArkShop::config["Mysql"];
+		const auto& mysql_conf = ArkShop::ConfigSection(ArkShop::config, "Mysql");
 
 		const bool use_mysql = mysql_conf.value("UseMysql", false);
 		if (use_mysql)
@@ -1145,12 +1235,12 @@ void Load()
 		}
 		else
 		{
-			const std::string db_path = ArkShop::config["General"].value("DbPathOverride", "");
+			const std::string db_path = ArkShop::ConfigSection(ArkShop::config, "General").value("DbPathOverride", "");
 			ArkShop::database = std::make_unique<SqlLite>(db_path);
 		}
 
 		//Discord Functions
-		const auto& discord_config = ArkShop::config["General"].value("Discord", nlohmann::json::object());
+		const auto& discord_config = ArkShop::ConfigSection(ArkShop::ConfigSection(ArkShop::config, "General"), "Discord");
 
 		ArkShop::discord_enabled = discord_config.value("Enabled", false);
 		ArkShop::discord_sender_name = discord_config.value("SenderName", "");

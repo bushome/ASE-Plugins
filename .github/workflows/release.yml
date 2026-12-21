@@ -47,16 +47,21 @@ jobs:
       - name: Which plugin
         id: which
         run: |
+          # The version as written: ConvertFrom-Json turns 4.0 into 4
+          function Get-PluginVersion($plugin) {
+            $text = Get-Content "plugins/$plugin/Configs/PluginInfo.json" -Raw
+            if ($text -notmatch '"Version"\s*:\s*"?([0-9][0-9.]*)') { throw "No Version in $plugin's PluginInfo.json" }
+            $Matches[1]
+          }
           $ref = $env:GITHUB_REF_NAME
           if ($env:GITHUB_REF_TYPE -eq 'tag') {
             if ($ref -notmatch '^(ArkShop|Permissions)-v(.+)$') { throw "Unexpected tag $ref" }
             $plugin = $Matches[1]; $version = $Matches[2]
-            $info = Get-Content "plugins/$plugin/Configs/PluginInfo.json" -Raw | ConvertFrom-Json
-            if ("$($info.Version)" -ne $version) { throw "Tag $ref does not match $plugin's PluginInfo.json Version $($info.Version)" }
+            $manifest = Get-PluginVersion $plugin
+            if ($manifest -ne $version) { throw "Tag $ref does not match $plugin's PluginInfo.json Version $manifest" }
           } else {
             $plugin = '${{ inputs.plugin }}'
-            $info = Get-Content "plugins/$plugin/Configs/PluginInfo.json" -Raw | ConvertFrom-Json
-            $version = "$($info.Version)"
+            $version = Get-PluginVersion $plugin
           }
           "plugins=$plugin" >> $env:GITHUB_OUTPUT
           "name=$plugin $version" >> $env:GITHUB_OUTPUT
@@ -80,7 +85,9 @@ jobs:
         run: |
           $zips = @()
           foreach ($plugin in '${{ steps.which.outputs.plugins }}'.Split(',')) {
-            $info = Get-Content "plugins/$plugin/Configs/PluginInfo.json" -Raw | ConvertFrom-Json
+            $text = Get-Content "plugins/$plugin/Configs/PluginInfo.json" -Raw
+            if ($text -notmatch '"Version"\s*:\s*"?([0-9][0-9.]*)') { throw "No Version in $plugin's PluginInfo.json" }
+            $version = $Matches[1]
             $stage = "stage/$plugin"
             $dir = "$stage/$plugin"
             New-Item -ItemType Directory -Force $dir | Out-Null
@@ -100,7 +107,7 @@ jobs:
             }
             Get-ChildItem "plugins/$plugin/Configs" -File | Copy-Item -Destination $dir
 
-            $zip = "$plugin-$($info.Version).zip"
+            $zip = "$plugin-$version.zip"
             Compress-Archive -Path "$stage/*" -DestinationPath $zip
             $zips += $zip
             Get-ChildItem -Recurse $stage | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 200

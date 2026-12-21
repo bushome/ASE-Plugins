@@ -1,6 +1,6 @@
 # Testing
 
-How the ArkShop and Permissions changes in this fork were tested. Updated 19 December 2026. Changes made after ArkShop 3.06 and Permissions 2.1 are undergoing rebuild and functional verification; see [docs/changes](docs/changes/README.md).
+How the ArkShop and Permissions changes in this fork were tested. Updated 21 December 2026, for ArkShop 4.0 and Permissions 3.0. Each change has its page in [docs/changes](docs/changes/README.md).
 
 Every build runs on a separate ASE test server (Aquatica build) before it goes live, with the same mods and plugins as the live maps, including third-party plugins and a Tip4serv web store. The full environment (game build, API build, every plugin and its version) is in [AseApi-Aquatica's TESTING.md](https://github.com/bushome/AseApi-Aquatica/blob/main/TESTING.md). ArkShop 3.06 and Permissions 2.1 run on all 8 live maps.
 
@@ -47,6 +47,22 @@ ArkShop 3.06.
 
 Window tests (18) used [ArkShopUI](https://github.com/bushome/ArkShopUI).
 
+### ArkShop 4.0
+
+Aquatica test server, 20–21 December 2026, MariaDB, with ArkShopUI loaded (buying, selling and kits through its window; chat commands it handles give no chat reply). Build with version resource 4.0.0.0. **All passed.**
+
+| # | Case | Expected and seen |
+|---|---|---|
+| 4.1 | Boot | Loads; DLL version 4.0.0.0. The server window shows the version from the deployed `PluginInfo.json`, so that file must be replaced with the DLL |
+| 4.2 | Buy an item x2, sell, buy and redeem a kit, timed reward | All work; config sections read in place |
+| 4.3 | Gacha with `GachaResources` in the list form (six resources) | Crystal resources in the order written. Extends case 23 |
+| 4.4 | `TotalSpent` at 2147483640, then five purchases of 500 | `TotalSpent` 2147483647 and stays there; each purchase charged once (4397 to 3897 for one, checked in the table). Repeated on SQLite: capped at 2147483647 |
+| 4.5 | Kit with empty `Items`, `Dinos`, `Commands` | Warning at load; redeem and buy give ConfigError, points unchanged. With ArkShopUI 1.31 the kit is absent from the shop window and the stash; `/kit` skips it |
+| 4.6 | Player's count for a kit at 2147483647, `/buykit` | Can't-buy message, points unchanged |
+| 4.7 | `StackRewards`, groups at 10 and 20 | +30 per interval. One group at 2147483647: nothing paid, one warning per server run (none after a relog). Back to 20: +30 again |
+
+`TimedPointsReward.Enabled` and `Interval` apply to a player from their next login; a reload changes the amounts from the next interval. Not run on 4.0: a trade (atomic transfer) and a startup that fails part-way.
+
 ## Permissions
 
 Permissions 2.1.
@@ -87,7 +103,24 @@ The administrator completed the requested checks with `UseMysql: false`: server 
 
 ### Permissions 2.2 release build (19 December 2026)
 
-The rebuilt native DLL reports FileVersion `2.2.0.0` and ProductVersion `2.2`, matching the packaged manifest. The release archive includes the DLL, matching PDB, default config and notes, and the freshly built developer import library in a separate folder. The ZIP was checked against the build outputs and tested for archive integrity. Final runtime smoke check of the stamped build is pending.
+The rebuilt native DLL reports FileVersion `2.2.0.0` and ProductVersion `2.2`, matching the packaged manifest. The release archive includes the DLL, matching PDB, default config and notes, and the freshly built developer import library in a separate folder. The ZIP was checked against the build outputs and tested for archive integrity. The version-stamped rebuild was checked for its version metadata only; the functional results above come from the runtime-identical build before it, and the maintainer did not require them to be repeated.
+
+### Permissions 3.0 (20–21 December 2026)
+
+Aquatica test server, MariaDB, with the test plugin in [`Permissions/tests/PermissionsProbe`](Permissions/tests/PermissionsProbe/README.md). **All passed.**
+
+| Case | Result |
+|---|---|
+| `Permissions.Add` / `Remove <SteamID> ProbeTest` | `groups updated` and `detailed ... added=true`, then `added=false` |
+| `AddTimed` / `RemoveTimed` | `timed=true`, added then removed. `AddTimed` while the player was still permanently in the group was refused ("already permanently in this group"), as before |
+| `AddTribe` / `RemoveTribe <TribeId> ProbeTest` | `steam_id=0 tribe_id=<id> ... tribe_group=true`, added then removed |
+| `Permissions.Add <SteamID> NoSuchGroup` | "Group does not exist"; `groups updated` only, no detailed line |
+| Callback that removes itself during a lookup | Ran once; the next callback still ran; its group listed in both lookups; no crash |
+| Callback that throws | One warning ending "(further errors from it are not logged)"; normal groups returned; no crash |
+| Probe unloaded, then a group change | Clean unload; no probe lines |
+| Exported group lookup, player online in a tribe | `Default, Admins, TribeSize:1, TribeOnline:1` |
+
+PlayerStatPerks kept applying perks from the groups. `Permissions.PlayerGroups` (RCON and console) lists stored groups only, unchanged from 2.2.
 
 ## C++20 builds
 
