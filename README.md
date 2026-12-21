@@ -33,7 +33,7 @@ When upgrading, replace `ArkShop.dll` and `PluginInfo.json` (the server shows th
 
 ### Permissions 3.0
 
-- Group change notifications for other plugins (the ASA exports, keyed by SteamID); permission callbacks that remove themselves or throw no longer endanger the server; tribe groups check the world. Plugins built for 2.x keep working. [Details](docs/changes/permissions-notifications-and-callbacks.md)
+- Group change notifications for other plugins (the ASA exports, keyed by SteamID); permission callbacks that remove themselves or throw no longer endanger the server; tribe groups check the world. Plugins built for 2.x keep working. `Permissions.lib` in the repository is updated for plugins that want the notifications. [Details](docs/changes/permissions-notifications-and-callbacks.md)
 
 ### Permissions 2.2
 

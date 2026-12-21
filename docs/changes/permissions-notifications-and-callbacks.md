@@ -23,6 +23,19 @@
 
 Only exports are added. Plugins built against 2.x keep working without a rebuild; plugins that use the new functions need 3.0. Subscribe and unsubscribe from the game thread (for example in `Plugin_Init` and `Plugin_Unload`). The RCON and console `Permissions.PlayerGroups` command still lists the stored groups only.
 
+### For plugin developers
+
+The repository's `Permissions.lib` is updated to 3.0 in both places plugins link it from: `Permissions/out_lib` (AdminsPermissions, SafeZone) and `Permissions/Permissions/Public` (ArkShop). To use the notifications, include `Permissions/Permissions/Public/ArkPermissions.h`, link that lib, and require Permissions 3.0 on the server. A plugin that subscribes should unsubscribe in `Plugin_Unload`:
+
+```cpp
+// Plugin_Init
+Permissions::SubscribePermissionGroupUpdatedCallback(L"MyPlugin",
+    [](uint64 steam_id, int tribe_id) { /* refresh cached groups */ });
+
+// Plugin_Unload
+Permissions::UnSubscribePermissionGroupUpdatedCallback(L"MyPlugin");
+```
+
 ## How to verify it yourself
 
 Use the test plugin in [`Permissions/tests/PermissionsProbe`](../../Permissions/tests/PermissionsProbe/README.md). It logs every notification and can register callbacks that remove themselves or throw. Its README has the full table; in short:
