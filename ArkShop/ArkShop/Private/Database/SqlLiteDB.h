@@ -28,6 +28,7 @@ public:
 			"TotalSpent integer default 0"
 			");";
 		MigratePlayers();
+		Log::GetLog()->info("Using the SQLite database {} (UseMysql is off in config.json)", db_path_);
 	}
 
 	bool TryAddNewPlayer(uint64 steam_id) override

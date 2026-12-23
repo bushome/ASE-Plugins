@@ -34,8 +34,8 @@ public:
 			}
 			else
 			{
-				Log::GetLog()->critical("Failed to open database connection check your settings! The shop retries every {} seconds.",
-					reconnect_interval_seconds);
+				Log::GetLog()->critical("Failed to connect to {}: {}. Check the Mysql settings in config.json. The shop retries every {} seconds.",
+					Target(), db_.open_error(), reconnect_interval_seconds);
 				next_reconnect_ = std::chrono::steady_clock::now() + std::chrono::seconds(reconnect_interval_seconds);
 			}
 		}
@@ -367,7 +367,7 @@ private:
 			options.timeout = 5;
 			if (!db_.open(options))
 			{
-				Log::GetLog()->error("({} {}) Database still unreachable; retrying in {} seconds", __FILE__, __FUNCTION__,
+				Log::GetLog()->error("Still can't connect to {}: {}. Retrying in {} seconds", Target(), db_.open_error(),
 					reconnect_interval_seconds);
 				return false;
 			}
@@ -408,6 +408,12 @@ private:
 		return escaped;
 	}
 
+	// For the log. Never add the password
+	std::string Target() const
+	{
+		return fmt::format("MySQL/MariaDB database '{}' on {}:{}", options_.dbname, options_.server, options_.port);
+	}
+
 	static constexpr int reconnect_interval_seconds = 60;
 
 	daotk::mysql::connect_options options_;
@@ -426,9 +432,22 @@ private:
 
 		if (!result)
 		{
-			Log::GetLog()->critical("({} {}) Failed to create table! ({}) {}", __FILE__, __FUNCTION__, db_.error_code(), db_.error_message());
+			Log::GetLog()->critical("Failed to create table '{}' in {}: ({}) {}", table_players_, Target(), db_.error_code(), db_.error_message());
 		}
 
+		// Without the right to create tables, a table that already exists still works
+		if (!db_.query(fmt::format("SELECT SteamId FROM {} LIMIT 0;", table_players_)))
+		{
+			if (result)
+			{
+				Log::GetLog()->critical("Table '{}' in {} can't be used by ArkShop for ASE: ({}) {}. ArkShop for ASA uses the same table "
+					"name: give each game its own database, or set another MysqlPlayersTable in config.json.",
+					table_players_, Target(), db_.error_code(), db_.error_message());
+			}
+			return;
+		}
+
+		Log::GetLog()->info("Using {}, table '{}'", Target(), table_players_);
 		upgradeDatabase();
 	}
 
