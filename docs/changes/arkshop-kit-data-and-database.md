@@ -33,4 +33,4 @@ Run on a test server, never live, with a copy of your database or a fresh one. O
 
 Covered by the 35 in-game cases, including the database down at boot and a corrupt kit row. See [TESTING.md](../../TESTING.md#arkshop).
 
-The startup messages were checked on 23 December 2026 with the plugin's database code compiled on Linux against MariaDB 10.11: an empty and an existing database, a missing database, a user without the right to create tables, a wrong password, no server, an empty database name, and a table made by the other game's ArkShop. Not run in game yet.
+The startup messages were checked on 23 December 2026 with the plugin's database code compiled on Linux against MariaDB 10.11: an empty and an existing database, a missing database, a user without the right to create tables, a wrong password, no server, an empty database name, and a table made by the other game's ArkShop. On an ASE server the message for a working MariaDB database was seen the same day; the failure messages have not been run in game.
