@@ -4,15 +4,18 @@
 #include "HomeSystem.h"
 #include "Teleport.h"
 
+#include <atomic>
 #include <cmath>
 #include <fstream>
 #include <limits>
+#include <memory>
 
 #pragma comment(lib, "ArkApi.lib")
 
 namespace
 {
-	std::shared_ptr<const nlohmann::json> active_config;
+	// Read on the game thread and replaced by reload; std::atomic<std::shared_ptr> (C++20) makes each swap atomic.
+	std::atomic<std::shared_ptr<const nlohmann::json>> active_config;
 	bool timer_registered = false;
 	bool reload_registered = false;
 
@@ -75,7 +78,7 @@ namespace
 				throw std::runtime_error("Invalid coordinates for teleport " + it.key());
 		}
 
-		std::atomic_store(&active_config, std::make_shared<const nlohmann::json>(std::move(config)));
+		active_config.store(std::make_shared<const nlohmann::json>(std::move(config)));
 	}
 
 	void ReloadConfig(APlayerController* controller, FString*, bool)
@@ -127,7 +130,7 @@ namespace ArkHome
 
 	std::shared_ptr<const nlohmann::json> Settings()
 	{
-		return std::atomic_load(&active_config);
+		return active_config.load();
 	}
 
 	std::optional<FVector> ReadPosition(const nlohmann::json& position)
@@ -193,7 +196,7 @@ extern "C" __declspec(dllexport) void Plugin_Unload()
 		commands.RemoveRconCommand("ArkHome.Reload");
 		reload_registered = false;
 	}
-	std::atomic_store(&active_config, std::shared_ptr<const nlohmann::json>{});
+	active_config.store(nullptr);
 }
 
 extern "C" __declspec(dllexport) void Plugin_Init()

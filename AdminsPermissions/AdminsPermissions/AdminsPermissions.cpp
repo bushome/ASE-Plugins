@@ -1,8 +1,4 @@
-#ifdef PERMISSIONS_ARK
 #include <ArkPermissions.h>
-#else
-#include <AtlasPermissions.h>
-#endif
 
 #include <atomic>
 #include <fstream>
@@ -13,11 +9,7 @@
 
 #include "json.hpp"
 
-#ifdef PERMISSIONS_ARK
 #pragma comment(lib, "ArkApi.lib")
-#else
-#pragma comment(lib, "AtlasApi.lib")
-#endif
 
 #pragma comment(lib, "Permissions.lib")
 
@@ -36,11 +28,7 @@ namespace
 
 	Settings ReadConfig()
 	{
-#ifdef PERMISSIONS_ARK
 		const auto path = ArkApi::Tools::GetCurrentDir() + "/ArkApi/Plugins/AdminsPermissions/config.json";
-#else
-		const auto path = ArkApi::Tools::GetCurrentDir() + "/AtlasApi/Plugins/AdminsPermissions/config.json";
-#endif
 		std::ifstream file(path);
 		if (!file)
 			throw std::runtime_error("Can't open AdminsPermissions config.json");
