@@ -61,6 +61,7 @@
   <ItemGroup>
     <ClInclude Include="..\..\Common\PluginGuards.h" />
     <ClInclude Include="json.hpp" />
+    <ClInclude Include="StructureIndex.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

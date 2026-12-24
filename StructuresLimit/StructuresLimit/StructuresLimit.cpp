@@ -2,11 +2,13 @@
 
 #include <API/ARK/Ark.h>
 
+#include <chrono>
 #include <fstream>
 #include <memory>
 #include <optional>
 
 #include "PluginGuards.h"
+#include "StructureIndex.h"
 
 #pragma comment(lib, "ArkApi.lib")
 
@@ -55,34 +57,30 @@ namespace
 		FString invited_player_fail;
 	};
 
-	struct Counts
-	{
-		int total = 0;
-		std::vector<int> by_rule;
-	};
-
-	struct StructureCount
-	{
-		int team;
-		std::optional<size_t> rule;
-	};
-
 	struct ClassRule
 	{
 		FName name;
 		std::optional<size_t> rule;
 	};
 
-	struct WorldCounts
+	using Index = StructureIndex<TWeakObjectPtr<AActor>>;
+
+	// A running check of the counts: first the known structures, then every actor of every loaded level.
+	struct Check
 	{
-		std::unordered_map<int, Counts> teams;
-		// Actor pointers are identities here. Destruction erases them and each recount replaces the index.
-		std::unordered_map<const APrimalStructure*, StructureCount> actors;
+		bool swept = false;
+		int level = 0;
+		int actor = 0;
 	};
 
-	// The placement, destruction, tribe, command, and timer callbacks run on the game thread.
+	// How long one tick may work on a running check.
+	constexpr auto check_time_per_tick = std::chrono::microseconds(500);
+
+	// The placement, destruction, tribe, command, timer and tick callbacks run on the game thread.
 	Settings settings;
-	WorldCounts counts;
+	Index counts;
+	std::optional<Check> check;
+	bool check_again = false; // a tribe changed, possibly while a check was running
 	std::unordered_map<UClass*, ClassRule> class_rules;
 	UWorld* counted_world = nullptr;
 	std::chrono::steady_clock::time_point next_recount;
@@ -95,6 +93,7 @@ namespace
 		PluginGuards::HookGuard join_tribe_hook;
 		PluginGuards::HookGuard placement_hook;
 		PluginGuards::Registration timer;
+		PluginGuards::Registration tick;
 		PluginGuards::Registration show_command;
 		PluginGuards::Registration get_bp_command;
 	};
@@ -181,50 +180,98 @@ namespace
 		return RuleForClass(structure.ConsumesPrimalItemField().uClass);
 	}
 
-	void CountStructure(WorldCounts& current, APrimalStructure& structure)
+	void CountStructure(APrimalStructure& structure)
 	{
-		const int team = structure.TargetingTeamField();
-		if (team == 0 || current.actors.find(&structure) != current.actors.end())
-			return;
-
-		auto& team_counts = current.teams[team];
-		const auto rule = RuleForStructure(structure);
-		team_counts.by_rule.resize(settings.rules.size());
-		current.actors.emplace(&structure, StructureCount{team, rule});
-		++team_counts.total;
-		if (rule)
-			++team_counts.by_rule[*rule];
+		counts.Set(&structure, structure.TargetingTeamField(), RuleForStructure(structure),
+			[&] { return GetWeakReference(static_cast<AActor*>(&structure)); });
 	}
 
-	void Recount(UWorld* world)
+	void CountActor(AActor* actor, UClass* structure_class)
 	{
-		WorldCounts fresh;
-		class_rules.clear();
-		if (world)
-		{
-			auto* structure_class = APrimalStructure::GetPrivateStaticClass();
-			for (auto* level : world->LevelsField())
-			{
-				if (!level)
-					continue;
+		if (actor && actor->IsA(structure_class) && !actor->bPendingKillPending()())
+			CountStructure(*static_cast<APrimalStructure*>(actor));
+	}
 
-				for (auto* actor : level->GetActorsField())
-				{
-					if (actor && actor->IsA(structure_class) && !actor->bPendingKillPending()())
-						CountStructure(fresh, *static_cast<APrimalStructure*>(actor));
-				}
+	// Works on the running check until it is done or the time is up. True when it is done.
+	template <class TimeUp>
+	bool Continue(Check& running, UWorld& world, TimeUp&& time_up)
+	{
+		while (!running.swept)
+		{
+			running.swept = counts.Sweep(64, [](TWeakObjectPtr<AActor>& actor) { return actor.Get() != nullptr; });
+			if (time_up())
+				return false;
+		}
+
+		auto* structure_class = APrimalStructure::GetPrivateStaticClass();
+		auto& levels = world.LevelsField();
+		for (; running.level < levels.Num(); ++running.level, running.actor = 0)
+		{
+			if (!levels[running.level])
+				continue;
+
+			// The list can change between ticks. An actor that is skipped because of that is still counted if it was
+			// known, and found by the next check if not.
+			auto& actors = levels[running.level]->GetActorsField();
+			while (running.actor < actors.Num())
+			{
+				CountActor(actors[running.actor++], structure_class);
+				if (running.actor % 32 == 0 && time_up())
+					return false;
 			}
 		}
-		counts = std::move(fresh);
-		counted_world = world;
+		return true;
+	}
+
+	void StartCheck()
+	{
+		check_again = false;
+		class_rules.clear();
+		counts.StartSweep();
+		check.emplace();
+	}
+
+	void FinishCheck()
+	{
+		check.reset();
 		next_recount = std::chrono::steady_clock::now() + std::chrono::seconds(settings.check_interval);
 	}
 
-	void Update()
+	// A new map is counted at once, so that no placement is allowed on incomplete counts.
+	void CountNewWorld()
 	{
 		auto* world = ArkApi::GetApiUtils().GetWorld();
-		if (world != counted_world || (world && std::chrono::steady_clock::now() >= next_recount))
-			Recount(world);
+		if (world == counted_world)
+			return;
+
+		counts = Index(settings.rules.size());
+		check.reset();
+		counted_world = world;
+		if (world)
+		{
+			StartCheck();
+			Continue(*check, *world, [] { return false; });
+		}
+		FinishCheck();
+	}
+
+	void OnTimer()
+	{
+		CountNewWorld();
+		if (counted_world && !check && (check_again || std::chrono::steady_clock::now() >= next_recount))
+			StartCheck();
+	}
+
+	void OnTick(float)
+	{
+		if (!check)
+			return;
+		if (!counted_world || ArkApi::GetApiUtils().GetWorld() != counted_world)
+			return; // the timer starts over with the new map
+
+		const auto end = std::chrono::steady_clock::now() + check_time_per_tick;
+		if (Continue(*check, *counted_world, [end] { return std::chrono::steady_clock::now() >= end; }))
+			FinishCheck();
 	}
 
 	AShooterPlayerController* ShooterController(APlayerController* controller)
@@ -235,9 +282,7 @@ namespace
 
 	const Counts& TeamCounts(int team)
 	{
-		static const Counts empty;
-		const auto found = counts.teams.find(team);
-		return found == counts.teams.end() ? empty : found->second;
+		return counts.Team(team);
 	}
 
 	int RuleCount(const Counts& team, size_t rule)
@@ -251,7 +296,7 @@ namespace
 		if (!player || (settings.ignore_admin && player->bIsAdmin()()))
 			return true;
 
-		Update();
+		CountNewWorld();
 		const int team = player->TargetingTeamField();
 		if (!counted_world || team == 0)
 			return true;
@@ -286,26 +331,13 @@ namespace
 		PluginGuards::Guarded("StructuresLimit placed structure", [&]
 		{
 			if (!structure->bPendingKillPending()())
-				CountStructure(counts, *structure);
+				CountStructure(*structure);
 		}, [] {});
-	}
-
-	void ForgetStructure(const APrimalStructure* structure)
-	{
-		const auto found = counts.actors.find(structure);
-		if (found == counts.actors.end())
-			return;
-
-		auto& team = counts.teams.at(found->second.team);
-		--team.total;
-		if (found->second.rule)
-			--team.by_rule[*found->second.rule];
-		counts.actors.erase(found);
 	}
 
 	void Hook_APrimalStructure_Destroyed(APrimalStructure* structure)
 	{
-		PluginGuards::Guarded("StructuresLimit destroyed structure", [&] { ForgetStructure(structure); }, [] {});
+		PluginGuards::Guarded("StructuresLimit destroyed structure", [&] { counts.Forget(structure); }, [] {});
 		APrimalStructure_Destroyed_original(structure);
 	}
 
@@ -333,7 +365,7 @@ namespace
 		if (player && tribe && !force && from_invite && (merge || !current_tribe || current_tribe->TribeIDField() == 0) &&
 			!(settings.ignore_admin && player->bIsAdmin()()))
 		{
-			Update();
+			CountNewWorld();
 			const int source = player->TargetingTeamField();
 			const int destination = tribe->TribeIDField();
 			if (source != 0 && destination != 0 && source != destination &&
@@ -361,7 +393,7 @@ namespace
 
 		const bool added = AShooterPlayerState_AddToTribe_original(state, tribe, merge, force, from_invite, inviter);
 		if (added)
-			next_recount = {};
+			check_again = true; // a merge can bring structures along: check at the next second
 		return added;
 	}
 
@@ -370,7 +402,7 @@ namespace
 		if (ArkApi::IApiUtils::IsPlayerDead(player))
 			return;
 
-		Update();
+		CountNewWorld();
 		try
 		{
 			const auto& team = TeamCounts(player->TargetingTeamField());
@@ -416,7 +448,9 @@ namespace
 
 	void ClearState()
 	{
-		counts = {};
+		counts = Index();
+		check.reset();
+		check_again = false;
 		class_rules = {};
 		settings = {};
 		counted_world = nullptr;
@@ -450,12 +484,13 @@ extern "C" __declspec(dllexport) void Plugin_Init()
 			&AShooterPlayerState_AddToTribe_original);
 		next->placement_hook = PluginGuards::HookGuard(PlacementHook, &Hook_APrimalStructure_IsAllowedToBuild,
 			&APrimalStructure_IsAllowedToBuild_original);
-		next->timer = PluginGuards::TimerCallback("StructuresLimit", &Update);
+		next->timer = PluginGuards::TimerCallback("StructuresLimit", &OnTimer);
+		next->tick = PluginGuards::TickCallback("StructuresLimit", &OnTick);
 		next->show_command = PluginGuards::ChatCommand(settings.show_command, &ShowStructuresLimits);
 		next->get_bp_command = PluginGuards::ConsoleCommand("GetBp", &GetBpPathCmd);
 
 		if (ArkApi::GetApiUtils().GetStatus() == ArkApi::ServerStatus::Ready)
-			Update();
+			CountNewWorld();
 		registrations = std::move(next);
 	}
 	catch (...)
