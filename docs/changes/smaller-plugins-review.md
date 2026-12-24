@@ -35,4 +35,9 @@ On 24 December 2026, on Linux:
 - CustomChat's source was run with a stand-in for the API: start, reload with added, changed and removed commands, an invalid config, a registration that fails half way, unload, and a failed start. 9 of 9 checks passed.
 - The dino ID range and AdminsPermissions' flag handling were run the same way, including a failure between the two flags.
 
-Not run yet: a Visual Studio build, and any of these plugins on a server.
+All eight were then built with Visual Studio 2026. On the Aquatica test server the same day, with ExtendedRcon, PersonalOwnership, StructuresLimit and SafeZone among the usual plugins:
+
+- All four loaded at startup and were reloaded while the server was running, without errors.
+- SafeZone reloaded with a `config.json` that was cut off logged the error and started without zones. With the file restored, it reloaded normally.
+
+Not run yet: the commands and the zones with a player in game, and AdminsPermissions, ArkAdvert, ArkHomes and CustomChat on a server.

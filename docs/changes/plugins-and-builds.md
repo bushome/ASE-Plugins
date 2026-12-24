@@ -19,7 +19,7 @@
 
 Retired from this repository, because the base game's settings already cover them or maintained open-source alternatives exist: AllEngrams, AlternativeCommands, AntiFlyerCarry, AtlasShop, DinoColors, NoCollision, PluginCrashManager, ShopRewards, TribeMotd, UnicodeRcon.
 
-ExtendedRcon looks up its tribe-log functions at run time, so it builds and runs on the official AseApi too. SafeZone has not been built and tested in this repository yet.
+ExtendedRcon looks up its tribe-log functions at run time, so it builds and runs on the official AseApi too. SafeZone loads and reloads on the test server; its zones have not been tested with a player yet.
 
 ## API lines
 
