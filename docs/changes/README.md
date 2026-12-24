@@ -11,6 +11,7 @@ New changes get a page here when they are added.
 - [Amounts, points and trades](arkshop-points-and-trades.md)
 - [Crash protection, startup and reload](arkshop-crash-protection-and-startup.md)
 - [Kit data and database handling](arkshop-kit-data-and-database.md)
+- [Database outages](arkshop-database-outages.md) (4.1)
 - [Gacha, item stats and store checks](arkshop-items-and-store.md)
 - [Sell entries that give items or run commands](arkshop-sell-rewards.md)
 - [Config reads, Gacha resources, kits and timed rewards](arkshop-config-and-kits.md) (4.0)

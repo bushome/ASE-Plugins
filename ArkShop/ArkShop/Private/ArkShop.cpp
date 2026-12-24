@@ -851,6 +851,33 @@ void RegisterLogin(AShooterPlayerController* new_player)
 	}
 }
 
+// Once a second. After an outage, players who came in without the database are registered now.
+void PollDatabase()
+{
+	if (!ArkShop::active || !ArkShop::database->Poll())
+		return;
+
+	auto* world = ArkApi::GetApiUtils().GetWorld();
+	if (!world)
+		return;
+
+	const bool ui_loaded = ArkApi::Tools::IsPluginLoaded("ArkShopUI");
+	for (auto controller : world->PlayerControllerListField())
+	{
+		auto* player = static_cast<AShooterPlayerController*>(controller.Get());
+		if (!player || !player->GetPlayerCharacter())
+			continue;
+
+		const uint64 steam_id = ArkApi::IApiUtils::GetSteamIdFromController(player);
+		if (steam_id == 0)
+			continue;
+
+		RegisterLogin(player);
+		if (ui_loaded)
+			ArkShopUI::UpdatePoints(steam_id, ArkShop::Points::GetPoints(steam_id));
+	}
+}
+
 void Hook_AShooterGameMode_Logout(AShooterGameMode* _this, AController* exiting)
 {
 	if (ArkShop::active)
@@ -1104,7 +1131,19 @@ bool ArkShop::IsStoreEnabled(AShooterPlayerController* player_controller)
 		ArkApi::GetApiUtils().SendChatMessage(player_controller, GetText("Sender"), *closed_store_reason);
 		return false;
 	}
-	return true;
+	return IsDatabaseAvailable(player_controller);
+}
+
+bool ArkShop::IsDatabaseAvailable(AShooterPlayerController* player_controller)
+{
+	if (!active)
+		return false;
+	if (database->IsAvailable())
+		return true;
+
+	ArkApi::GetApiUtils().SendChatMessage(player_controller, GetText("Sender"), *GetText("DatabaseUnavailable",
+		"<RichColor Color=\"1, 0, 0, 1\">The shop can't reach its database right now. Please try again later.</>"));
+	return false;
 }
 
 void ArkShop::ToogleStore(bool enabled, const FString& reason)
@@ -1263,6 +1302,7 @@ void Load()
 		ArkShop::Registrations::Console("ArkShop.Reload", ArkShop::Guard(&ReloadConfig, "ReloadConfig"));
 		ArkShop::Registrations::Rcon("ArkShop.Reload", ArkShop::Guard(&ReloadConfigRcon, "ReloadConfigRcon"));
 		ArkShop::TimedRewards::Init();
+		ArkShop::Registrations::Timer("ArkShop.Database", ArkShop::Guard(&PollDatabase, "PollDatabase"));
 		ArkShop::active = true;
 	}
 	catch (const std::exception& error)

@@ -1,7 +1,7 @@
 {
   "FullName": "Ark Shop",
   "Description": "Shop, Currency & Kits",
-  "Version": 4.0,
+  "Version": 4.1,
   "MinApiVersion": 3.5,
   "ResourceId": 14,
   "Dependencies": [

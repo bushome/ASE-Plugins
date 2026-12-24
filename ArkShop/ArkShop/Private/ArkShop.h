@@ -130,6 +130,11 @@ namespace ArkShop
 	 */
 	bool RunCommands(AShooterPlayerController* player_controller, std::vector<ShopCommand>& commands, bool verify = false);
 	bool IsStoreEnabled(AShooterPlayerController* player_controller);
+
+	/**
+	 * \brief False, after telling the player, while the shop database can't be reached.
+	 */
+	bool IsDatabaseAvailable(AShooterPlayerController* player_controller);
 	void ToogleStore(bool enabled, const FString& reason = "");
 
 	//Discord Functions

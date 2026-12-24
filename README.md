@@ -15,6 +15,11 @@ The AseApi-Aquatica release archives may include a Permissions build. The indepe
 
 Each change has its own page in [docs/changes](docs/changes/README.md) with the problem, the change and the test results.
 
+### ArkShop 4.1
+
+- A MySQL or MariaDB server that stops answering no longer holds up the map; the shop pauses and carries on by itself, also when the database is down at the start. [Details](docs/changes/arkshop-database-outages.md)
+- The log says which database is in use and why a connection failed. [Details](docs/changes/arkshop-kit-data-and-database.md)
+
 ### ArkShop 4.0
 
 The fork's ArkShop moved to 4.0 so its version stays above upstream's (upstream released its own 3.06 on 16 December 2026). Everything listed under 3.06 below is included.

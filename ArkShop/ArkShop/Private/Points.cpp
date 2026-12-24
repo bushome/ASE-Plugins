@@ -136,6 +136,9 @@ namespace ArkShop::Points
 	 */
 	void Trade(AShooterPlayerController* player_controller, FString* message, EChatSendMode::Type /*unused*/)
 	{
+		if (!IsDatabaseAvailable(player_controller))
+			return;
+
 		const uint64 sender_steam_id = ArkApi::IApiUtils::GetSteamIdFromController(player_controller);
 
 		if (DBHelper::IsPlayerExists(sender_steam_id))
@@ -311,6 +314,9 @@ namespace ArkShop::Points
 
 	void PrintPoints(AShooterPlayerController* player_controller, FString* /*unused*/, EChatSendMode::Type /*unused*/)
 	{
+		if (!IsDatabaseAvailable(player_controller))
+			return;
+
 		const uint64 steam_id = ArkApi::IApiUtils::GetSteamIdFromController(player_controller);
 
 		if (DBHelper::IsPlayerExists(steam_id))

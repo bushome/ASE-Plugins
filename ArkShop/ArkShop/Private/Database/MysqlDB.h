@@ -6,11 +6,11 @@
 #include <mysql++11.h>
 #pragma warning(pop)
 
-#include <chrono>
 #include <limits>
 #include <mutex>
 
 #include "IDatabase.h"
+#include "MysqlOutage.h"
 
 class MySql : public IDatabase
 {
@@ -18,31 +18,38 @@ public:
 	explicit MySql(std::string server, std::string username, std::string password, std::string db_name, std::string table_players, const int port)
 		: table_players_(move(table_players))
 	{
-		try
-		{
-			options_.server = move(server);
-			options_.username = move(username);
-			options_.password = move(password);
-			options_.dbname = move(db_name);
-			options_.autoreconnect = true;
-			options_.timeout = 30;
-			options_.port = port;
+		options_.server = move(server);
+		options_.username = move(username);
+		options_.password = move(password);
+		options_.dbname = move(db_name);
+		options_.autoreconnect = true;
+		options_.port = port;
+		ArkShop::MysqlOutage::UseShortTimeouts(options_);
+		outage_.Configure(options_, Target());
 
-			if (db_.open(options_))
-			{
-				SetupTables();
-			}
-			else
-			{
-				Log::GetLog()->critical("Failed to connect to {}: {}. Check the Mysql settings in config.json. The shop retries every {} seconds.",
-					Target(), db_.open_error(), reconnect_interval_seconds);
-				next_reconnect_ = std::chrono::steady_clock::now() + std::chrono::seconds(reconnect_interval_seconds);
-			}
-		}
-		catch (const std::exception& exception)
+		std::string error;
+		if (!Open(setup_seconds_at_start, error))
+			outage_.Begin(error + ". Check the Mysql settings in config.json if this doesn't pass");
+	}
+
+	bool IsAvailable() const override
+	{
+		return !outage_.Active();
+	}
+
+	bool Poll() override
+	{
+		if (!outage_.Answered())
+			return false;
+
+		std::string error;
+		if (!Open(ArkShop::MysqlOutage::timeout_seconds, error))
 		{
-			Log::GetLog()->error("({} {}) Unexpected DB error {}", __FILE__, __FUNCTION__, exception.what());
+			outage_.Again(error);
+			return false;
 		}
+		outage_.End();
+		return true;
 	}
 
 	bool TryAddNewPlayer(uint64 steam_id) override
@@ -109,7 +116,7 @@ public:
 		try
 		{
 			// Escaped: a kit name with an apostrophe (Bob's) used to break the statement, so the kit was never saved
-			if (!EnsureOpen())
+			if (!IsAvailable())
 				return false;
 
 			return Query(fmt::format("UPDATE {} SET Kits = '{}' WHERE SteamId = {};", table_players_, Escape(kits_data), steam_id));
@@ -216,13 +223,17 @@ public:
 		std::lock_guard<std::mutex> lock(trade_mutex_);
 		try
 		{
+			if (!IsAvailable())
+				throw ArkShop::DatabaseUnavailable();
 			if (static_cast<MYSQL*>(trade_db_) == nullptr)
 			{
 				auto options = options_;
 				options.autoreconnect = false;
-				options.timeout = 5;
 				if (!trade_db_.open(options))
-					throw std::runtime_error("couldn't open the ArkShop trade connection");
+				{
+					outage_.Begin(trade_db_.open_error());
+					throw ArkShop::DatabaseUnavailable();
+				}
 			}
 
 			TradeQuery("START TRANSACTION");
@@ -270,8 +281,11 @@ public:
 		}
 		catch (const std::exception& error)
 		{
+			const unsigned int code = static_cast<MYSQL*>(trade_db_) != nullptr ? trade_db_.error_code() : 0;
 			trade_db_.close(); // The DB rolls back any incomplete transaction on disconnect.
-			Log::GetLog()->error("ArkShop trade database error: {}", error.what());
+			Log::GetLog()->error("ArkShop trade of {} points from {} to {} failed: {}", amount, sender, recipient, error.what());
+			if (ArkShop::MysqlOutage::IsConnectionError(code))
+				outage_.Begin(error.what());
 			return TransferResult::Failed;
 		}
 	}
@@ -341,64 +355,72 @@ private:
 	daotk::mysql::connection db_;
 	std::string table_players_;
 
+	// How long updating the table may take when the server starts; nobody is playing yet.
+	static constexpr unsigned int setup_seconds_at_start = 60;
+
 	/**
-	 * \brief Runs a query, reconnecting first if the connection was never opened or was dropped. The bundled
-	 * wrapper returns empty results on any error without saying why; this logs the reason.
+	 * \brief Creates or updates the table, then opens the connection the queries use. False, with the reason, if
+	 * the server can't be reached.
 	 */
-	/**
-	 * \brief True if there is a connection, opening one first if it was never opened (database down at boot).
-	 * A dropped connection is reopened by the client library itself (autoreconnect).
-	 */
-	bool EnsureOpen()
+	bool Open(unsigned int setup_seconds, std::string& error)
 	{
-		// Not is_open(): that pings the server, a round trip on every query
-		if (static_cast<MYSQL*>(db_) != nullptr)
-			return true;
-
+		db_.close(); // before open(), which would wait for an answer on the old connection first
 		{
-			const auto now = std::chrono::steady_clock::now();
-			if (now < next_reconnect_)
-				return false;
-
-			// Each try blocks the game thread up to the connect timeout, so try at most every interval and
-			// with a short timeout
-			next_reconnect_ = now + std::chrono::seconds(reconnect_interval_seconds);
+			daotk::mysql::connection setup;
 			auto options = options_;
-			options.timeout = 5;
-			if (!db_.open(options))
+			options.autoreconnect = false;
+			options.read_timeout = setup_seconds;
+			options.init_command.clear();
+			if (!setup.open(options))
 			{
-				Log::GetLog()->error("Still can't connect to {}: {}. Retrying in {} seconds", Target(), db_.open_error(),
-					reconnect_interval_seconds);
+				error = setup.open_error();
 				return false;
 			}
 
-			Log::GetLog()->info("Database connection opened");
+			SetupTables(setup);
+			if (ArkShop::MysqlOutage::IsConnectionError(setup.error_code()))
+			{
+				error = setup.error_message();
+				return false;
+			}
 		}
 
-		SetupTables();
+		if (!db_.open(options_))
+		{
+			error = db_.open_error();
+			return false;
+		}
 		return true;
 	}
 
 	/**
-	 * \brief Runs a query, opening the connection first if needed. The bundled wrapper returns empty results on
-	 * any error without saying why, and crashes on a connection that never opened; this logs the reason and
-	 * returns empty results instead.
+	 * \brief Runs a query. The bundled wrapper returns empty results on any error without saying why; this logs
+	 * the reason. During an outage it returns empty results at once (see MysqlOutage.h).
 	 */
 	daotk::mysql::results Query(const std::string& sql)
 	{
-		if (!EnsureOpen())
+		if (!IsAvailable())
 			return {};
 
 		auto result = db_.query(sql);
 		if (!result)
 		{
-			Log::GetLog()->error("({} {}) Query failed ({}): {}", __FILE__, __FUNCTION__, db_.error_code(), db_.error_message());
+			const unsigned int code = db_.error_code();
+			const std::string message = db_.error_message();
+			if (ArkShop::MysqlOutage::IsConnectionError(code))
+			{
+				if (sql.compare(0, 6, "SELECT") != 0)
+					Log::GetLog()->error("The connection was lost during a change; it may or may not have been saved: {}", sql.substr(0, 300));
+				outage_.Begin(message);
+			}
+			else
+				Log::GetLog()->error("({} {}) Query failed ({}): {}", __FILE__, __FUNCTION__, code, message);
 		}
 
 		return result;
 	}
 
-	// Call only with an open connection (EnsureOpen)
+	// Call only with an open connection (IsAvailable)
 	std::string Escape(const std::string& value)
 	{
 		std::string escaped(value.size() * 2 + 1, '\0');
@@ -414,14 +436,12 @@ private:
 		return fmt::format("MySQL/MariaDB database '{}' on {}:{}", options_.dbname, options_.server, options_.port);
 	}
 
-	static constexpr int reconnect_interval_seconds = 60;
-
 	daotk::mysql::connect_options options_;
-	std::chrono::steady_clock::time_point next_reconnect_{};
+	ArkShop::MysqlOutage outage_; // last member: its thread ends before the rest is destroyed
 
-	void SetupTables()
+	void SetupTables(daotk::mysql::connection& db)
 	{
-		const bool result = db_.query(fmt::format("CREATE TABLE IF NOT EXISTS {} ("
+		const bool result = db.query(fmt::format("CREATE TABLE IF NOT EXISTS {} ("
 			"Id INT NOT NULL AUTO_INCREMENT,"
 			"SteamId BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,"
 			"Kits LONGTEXT NOT NULL,"
@@ -432,43 +452,31 @@ private:
 
 		if (!result)
 		{
-			Log::GetLog()->critical("Failed to create table '{}' in {}: ({}) {}", table_players_, Target(), db_.error_code(), db_.error_message());
+			Log::GetLog()->critical("Failed to create table '{}' in {}: ({}) {}", table_players_, Target(), db.error_code(), db.error_message());
 		}
 
 		// Without the right to create tables, a table that already exists still works
-		if (!db_.query(fmt::format("SELECT SteamId FROM {} LIMIT 0;", table_players_)))
+		if (!db.query(fmt::format("SELECT SteamId FROM {} LIMIT 0;", table_players_)))
 		{
 			if (result)
 			{
 				Log::GetLog()->critical("Table '{}' in {} can't be used by ArkShop for ASE: ({}) {}. ArkShop for ASA uses the same table "
 					"name: give each game its own database, or set another MysqlPlayersTable in config.json.",
-					table_players_, Target(), db_.error_code(), db_.error_message());
+					table_players_, Target(), db.error_code(), db.error_message());
 			}
 			return;
 		}
 
 		Log::GetLog()->info("Using {}, table '{}'", Target(), table_players_);
-		upgradeDatabase();
+		upgradeDatabase(db);
 	}
 
-	void upgradeDatabase()
+	void upgradeDatabase(daotk::mysql::connection& db)
 	{
-		try
-		{
-			Query(fmt::format("ALTER TABLE `{}` CHANGE COLUMN `Kits` `Kits` LONGTEXT NOT NULL AFTER `SteamId`;", table_players_));
-		}
-		catch (const std::exception& error)
-		{
-			Log::GetLog()->critical("({} {}) Failed to update Kits Column: {}", __FILE__, __FUNCTION__, error.what());
-		}
+		if (!db.query(fmt::format("ALTER TABLE `{}` CHANGE COLUMN `Kits` `Kits` LONGTEXT NOT NULL AFTER `SteamId`;", table_players_)))
+			Log::GetLog()->critical("Failed to update the Kits column: ({}) {}", db.error_code(), db.error_message());
 
-		try
-		{
-			Query(fmt::format("ALTER TABLE `{}` CHANGE COLUMN `SteamId` `SteamId` BIGINT(20) UNSIGNED NOT NULL DEFAULT '0' AFTER `Id`;", table_players_));
-		}
-		catch (const std::exception& error)
-		{
-			Log::GetLog()->critical("({} {}) Failed to update SteamId Column: {}", __FILE__, __FUNCTION__, error.what());
-		}
+		if (!db.query(fmt::format("ALTER TABLE `{}` CHANGE COLUMN `SteamId` `SteamId` BIGINT(20) UNSIGNED NOT NULL DEFAULT '0' AFTER `Id`;", table_players_)))
+			Log::GetLog()->critical("Failed to update the SteamId column: ({}) {}", db.error_code(), db.error_message());
 	}
 };

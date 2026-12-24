@@ -9,6 +9,16 @@ class IDatabase
 public:
 	virtual ~IDatabase() = default;
 
+	/**
+	 * \brief False while the database server can't be reached. Reads and writes then fail at once.
+	 */
+	virtual bool IsAvailable() const { return true; }
+
+	/**
+	 * \brief Called once a second on the game thread. True when the database has just become available again.
+	 */
+	virtual bool Poll() { return false; }
+
 	virtual bool TryAddNewPlayer(uint64 steam_id) = 0;
 	virtual bool IsPlayerExists(uint64 steam_id) = 0;
 

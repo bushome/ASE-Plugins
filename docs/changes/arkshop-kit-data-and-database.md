@@ -12,7 +12,7 @@
 ## Change
 
 - Unreadable kit data stops the kit operation instead of being saved over. The shop UI's kit setup only writes when a kit was added.
-- Every MySQL query logs its error code and message when it fails. With the database down at boot, the plugin retries opening it at most once a minute with a 5-second timeout and creates the table once connected.
+- Every MySQL query logs its error code and message when it fails. With the database down at boot, the plugin keeps trying and creates the table once connected ([4.1](arkshop-database-outages.md) does this without holding up the map).
 - Kit JSON is escaped; new players are inserted with `INSERT IGNORE`.
 - SQLite: at startup, duplicate rows for the same player are removed and a unique index on `SteamId` is added; new players are inserted with `INSERT OR IGNORE`, so repeat calls do nothing. Before anything is removed, the database is backed up to `ArkShop.db.before-dedupe` (with a number added if that file exists), and the row with the lowest `Id` is kept. If a player's duplicate rows differ in kits, points or `TotalSpent`, nothing is removed: ArkShop stops at startup with an error naming the backup, so the rows can be reconciled by hand.
 - The log says at startup which database is in use: the MySQL/MariaDB host, database and table, or the SQLite file. The password is never logged. Before, a shop left on SQLite because `UseMysql` was off looked the same as one connected to MariaDB.
@@ -24,7 +24,7 @@
 
 Run on a test server, never live, with a copy of your database or a fresh one. Our runs used the ASE dedicated server, Aquatica build (`version.txt` 358.24); the steps hold on any build where the functions involved are unchanged. The case numbers refer to the table in [TESTING.md](../../TESTING.md#arkshop), which lists what each case should show.
 
-- Stop the database server, start the game server, then start the database: ArkShop retries once a minute and connects (case 6).
+- Stop the database server, start the game server, then start the database: ArkShop connects by itself (case 6).
 - Set a player's kit data to `{bad` in the database, then `/buykit`: refunded, and the row is left as it was (case 19).
 - A kit named `Bob's` on MariaDB (case 15).
 - On SQLite, stop the server, add a second, identical row for a player, and start it: the duplicate is removed, the backup is written, and the original row is kept (case 26). Give the copy different points instead and ArkShop refuses to start until the rows are reconciled.

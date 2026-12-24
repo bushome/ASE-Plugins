@@ -425,6 +425,7 @@
     "ShopMessage": "Usage: /buy id amount",
     "HelpMessage": "This is shop help message",
     "RefundError": "Points refunded due to an error",
+    "DatabaseUnavailable": "<RichColor Color=\"1, 0, 0, 1\">The shop can't reach its database right now. Please try again later.</>",
     "ConfigError": "<RichColor Color=\"1, 0, 0, 1\">This isn't set up correctly. Please tell an admin.</>",
     "AmountTooHigh": "<RichColor Color=\"1, 0, 0, 1\">The amount can't be higher than {0}</>",
     "TradeRefunded": "<RichColor Color=\"1, 0, 0, 1\">Couldn't send {0} points to {1}: the shop database couldn't be updated. Your {0} points were returned.</>",
