@@ -7,7 +7,6 @@
 | Plugin | Version |
 |---|---|
 | AdminsPermissions | 1.6 |
-| ArkAdvert | 1.4 |
 | ArkHomes | 1.4 |
 | ArkShop | 4.0 |
 | CustomChat | 1.5 |
@@ -17,7 +16,7 @@
 | SafeZone | 3.47 |
 | StructuresLimit | 2.7 |
 
-Retired from this repository, because the base game's settings already cover them or maintained open-source alternatives exist: AllEngrams, AlternativeCommands, AntiFlyerCarry, AtlasShop, DinoColors, NoCollision, PluginCrashManager, ShopRewards, TribeMotd, UnicodeRcon.
+Retired from this repository, because the base game's settings already cover them or maintained open-source alternatives exist: AllEngrams, AlternativeCommands, AntiFlyerCarry, ArkAdvert, AtlasShop, DinoColors, NoCollision, PluginCrashManager, ShopRewards, TribeMotd, UnicodeRcon.
 
 ExtendedRcon looks up its tribe-log functions at run time, so it builds and runs on the official AseApi too. SafeZone loads and reloads on the test server; its zones have not been tested with a player yet.
 
