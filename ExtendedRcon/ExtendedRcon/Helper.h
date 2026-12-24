@@ -18,5 +18,6 @@ inline bool GiveItem(AShooterPlayerController* shooter_pc, FString* blueprint_pa
 
 inline APrimalDinoCharacter* FindDinoWithID(unsigned int dino_id1, unsigned int dino_id2)
 {
-	return APrimalDinoCharacter::FindDinoWithID(ArkApi::GetApiUtils().GetWorld(), dino_id1, dino_id2);
+	UWorld* world = ArkApi::GetApiUtils().GetWorld();
+	return world ? APrimalDinoCharacter::FindDinoWithID(world, dino_id1, dino_id2) : nullptr;
 }

@@ -14,6 +14,7 @@
     <ClCompile Include="Private\SafeZoneManager.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="..\..\Common\PluginGuards.h" />
     <ClInclude Include="Private\Commands.h" />
     <ClInclude Include="Private\Hooks.h" />
     <ClInclude Include="Private\SafeZones.h" />
@@ -64,7 +65,7 @@
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>NDEBUG;SAFEZONE_EXPORTS;_WINDOWS;_USRDLL;ZONE_EXPORTS;_SILENCE_ALL_CXX17_DEPRECATION_WARNINGS;_SILENCE_ALL_CXX20_DEPRECATION_WARNINGS;_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>$(ProjectDir)..\..\..\ARK-Server-API\version\Core\Public;$(ProjectDir)..\..\Permissions\Permissions\Public;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)..\..\Common;$(ProjectDir)..\..\..\ARK-Server-API\version\Core\Public;$(ProjectDir)..\..\Permissions\Permissions\Public;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <ExceptionHandling>SyncCThrow</ExceptionHandling>
     </ClCompile>

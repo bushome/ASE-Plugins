@@ -6,6 +6,8 @@
 #include <list>
 #include <mutex>
 
+#include "PluginGuards.h"
+
 namespace SafeZones::Tools
 {
 	class Timer
@@ -13,16 +15,16 @@ namespace SafeZones::Tools
 	public:
 		void Start()
 		{
-			if (running_.exchange(true))
+			if (running_)
 				return;
-			ArkApi::GetCommands().AddOnTimerCallback("SZ.HelperTimer.Update", [this] { Update(); });
+			callback_ = PluginGuards::TimerCallback("SZ.HelperTimer.Update", [this] { Update(); });
+			running_ = true;
 		}
 
 		void Stop()
 		{
-			if (!running_.exchange(false))
-				return;
-			ArkApi::GetCommands().RemoveOnTimerCallback("SZ.HelperTimer.Update");
+			running_ = false;
+			callback_ = {};
 			std::lock_guard<std::mutex> lock(mutex_);
 			tasks_.clear();
 		}
@@ -61,6 +63,10 @@ namespace SafeZones::Tools
 				{
 					Log::GetLog()->error("SafeZone delayed task failed: {}", error.what());
 				}
+				catch (...)
+				{
+					Log::GetLog()->error("SafeZone delayed task failed: unknown exception");
+				}
 			}
 		}
 
@@ -84,6 +90,7 @@ namespace SafeZones::Tools
 		};
 
 		std::atomic<bool> running_{false};
+		PluginGuards::Registration callback_; // released in Stop
 		std::mutex mutex_;
 		std::list<Task> tasks_;
 	};
@@ -174,8 +181,6 @@ namespace SafeZones::Tools
 
 			dino->Destroy(true, false);
 		}
-		else if (dino)
-			success = true;
 
 		return success;
 	}
@@ -185,7 +190,11 @@ namespace SafeZones::Tools
 		if (player->ActorHasTag(FName("IgnoreSzNotification", EFindName::FNAME_Add)))
 			return false;
 
-		FVector player_pos = player->RootComponentField()->RelativeLocationField();
+		auto* root = player->RootComponentField();
+		if (!root)
+			return false;
+
+		FVector player_pos = root->RelativeLocationField();
 		const float dist = FVector::Distance(player_pos, zone_pos);
 
 		// Don't show notif if it's away from zone border

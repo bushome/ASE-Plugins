@@ -3,11 +3,13 @@
 #include <deque>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <random>
 
 #include <API/ARK/Ark.h>
 #include <API/UE/Math/ColorList.h>
 
+#include "PluginGuards.h"
 #include "json.hpp"
 
 #pragma comment(lib, "ArkApi.lib")
@@ -57,8 +59,15 @@ namespace
 	Settings settings;
 	std::deque<Welcome> welcomes;
 	Clock::time_point next_announcement;
-	bool timer_registered = false;
-	bool reload_registered = false;
+
+	struct Registrations
+	{
+		PluginGuards::HookGuard welcome_hook;
+		PluginGuards::Registration reload_command;
+		PluginGuards::Registration timer;
+	};
+
+	std::unique_ptr<Registrations> registrations;
 
 	FLinearColor ReadColor(const nlohmann::json& entry, const char* key)
 	{
@@ -155,16 +164,24 @@ namespace
 		bool force_create_new_player_data, bool is_from_login,
 		const FPrimalPlayerCharacterConfigStruct& char_config, UPrimalPlayerData* ark_player_data)
 	{
-		TWeakObjectPtr<AShooterPlayerController> welcome_player;
-		if (timer_registered && settings.welcome_enabled && is_from_login && new_player &&
-			new_player->IsA(AShooterPlayerController::GetPrivateStaticClass()))
-			welcome_player = GetWeakReference(static_cast<AShooterPlayerController*>(new_player));
+		// The original runs exactly once whatever happens here, and no exception may leave a hook.
+		auto welcome_player = PluginGuards::Guarded("ArkAdvert player start", [&]
+		{
+			TWeakObjectPtr<AShooterPlayerController> player;
+			if (registrations && settings.welcome_enabled && is_from_login && new_player &&
+				new_player->IsA(AShooterPlayerController::GetPrivateStaticClass()))
+				player = GetWeakReference(static_cast<AShooterPlayerController*>(new_player));
+			return player;
+		}, [] { return TWeakObjectPtr<AShooterPlayerController>(); });
 
 		AShooterGameMode_StartNewShooterPlayer_original(game_mode, new_player, force_create_new_player_data, is_from_login,
 			char_config, ark_player_data);
 
-		if (welcome_player.Get())
-			welcomes.push_back({Clock::now() + std::chrono::seconds(5), welcome_player});
+		PluginGuards::Guarded("ArkAdvert welcome", [&]
+		{
+			if (welcome_player.Get())
+				welcomes.push_back({Clock::now() + std::chrono::seconds(5), welcome_player});
+		}, [] {});
 	}
 
 	void SendWelcomes(Clock::time_point now)
@@ -235,57 +252,41 @@ namespace
 		}
 	}
 
-	void Unload()
+	void ClearState()
 	{
-		auto& commands = ArkApi::GetCommands();
-		if (timer_registered)
-		{
-			commands.RemoveOnTimerCallback(TimerId);
-			timer_registered = false;
-		}
-		welcomes.clear();
-		if (reload_registered)
-		{
-			commands.RemoveConsoleCommand(ReloadCommand);
-			reload_registered = false;
-		}
-		if (AShooterGameMode_StartNewShooterPlayer_original)
-		{
-			if (!ArkApi::GetHooks().DisableHook(WelcomeHook, &Hook_AShooterGameMode_StartNewShooterPlayer))
-				throw std::runtime_error("ArkAdvert could not remove its welcome hook");
-			AShooterGameMode_StartNewShooterPlayer_original = nullptr;
-		}
+		welcomes = {};
+		settings = {};
+		next_announcement = {};
 	}
 }
 
 extern "C" __declspec(dllexport) void Plugin_Init()
 {
-	if (timer_registered)
+	if (registrations)
 		return;
 
 	Log::Get().Init("ArkAdvert");
-	ApplySettings(ReadConfig(), Clock::now());
 	try
 	{
-		// A reload can enable welcomes without reinstalling the hook.
-		if (!ArkApi::GetHooks().SetHook(WelcomeHook, &Hook_AShooterGameMode_StartNewShooterPlayer,
-			&AShooterGameMode_StartNewShooterPlayer_original))
-			throw std::runtime_error("ArkAdvert could not install its welcome hook");
+		ApplySettings(ReadConfig(), Clock::now());
 
-		auto& commands = ArkApi::GetCommands();
-		commands.AddConsoleCommand(ReloadCommand, &ReloadConfig);
-		reload_registered = true;
-		commands.AddOnTimerCallback(TimerId, &AdvertTimer);
-		timer_registered = true;
+		auto next = std::make_unique<Registrations>();
+		// A reload can enable welcomes without reinstalling the hook.
+		next->welcome_hook = PluginGuards::HookGuard(WelcomeHook, &Hook_AShooterGameMode_StartNewShooterPlayer,
+			&AShooterGameMode_StartNewShooterPlayer_original);
+		next->reload_command = PluginGuards::ConsoleCommand(ReloadCommand, &ReloadConfig);
+		next->timer = PluginGuards::TimerCallback(TimerId, &AdvertTimer);
+		registrations = std::move(next);
 	}
 	catch (...)
 	{
-		Unload();
+		ClearState();
 		throw;
 	}
 }
 
 extern "C" __declspec(dllexport) void Plugin_Unload()
 {
-	Unload();
+	registrations.reset();
+	ClearState();
 }

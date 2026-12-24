@@ -3,9 +3,12 @@
 #include "SafeZones.h"
 #include "SafeZoneManager.h"
 
+#include "PluginGuards.h"
 #include "SzTools.h"
 
+#include <filesystem>
 #include <fstream>
+#include <vector>
 
 namespace SafeZones::Commands
 {
@@ -26,10 +29,11 @@ namespace SafeZones::Commands
 		return safezone_config;
 	}
 
-	void SZGiveItems(APlayerController*, FString* cmd, bool)
+	// "SZGiveItems <zone name>", from the console or RCON.
+	void GiveZoneItems(const FString& command)
 	{
 		TArray<FString> parsed;
-		cmd->ParseIntoArray(parsed, L" ", true);
+		command.ParseIntoArray(parsed, L" ", true);
 
 		if (parsed.IsValidIndex(1))
 		{
@@ -48,6 +52,9 @@ namespace SafeZones::Commands
 
 			for (AActor* actor : safe_zone->GetActorsInsideZone())
 			{
+				if (!actor)
+					continue;
+
 				if (!actor->IsA(AShooterCharacter::GetPrivateStaticClass())
 					&& !actor->IsA(APrimalDinoCharacter::GetPrivateStaticClass()))
 					continue;
@@ -74,10 +81,10 @@ namespace SafeZones::Commands
 					auto items_map = items_entry.value("Items", nlohmann::json::array());
 					for (const auto& item : items_map)
 					{
-						const int amount = item["Amount"];
-						const float quality = item["Quality"];
-						const bool force_blueprint = item["ForceBlueprint"];
-						std::string blueprint = item["Blueprint"];
+						const int amount = item.at("Amount");
+						const float quality = item.at("Quality");
+						const bool force_blueprint = item.at("ForceBlueprint");
+						std::string blueprint = item.at("Blueprint");
 
 						TArray<UPrimalItem*> out;
 						FString fblueprint(blueprint.c_str());
@@ -89,8 +96,8 @@ namespace SafeZones::Commands
 					auto dinos_map = items_entry.value("Dinos", nlohmann::json::array());
 					for (const auto& dino : dinos_map)
 					{
-						const int level = dino["Level"];
-						std::string blueprint = dino["Blueprint"];
+						const int level = dino.at("Level");
+						std::string blueprint = dino.at("Blueprint");
 						const bool neuter = dino.value("Neutered", false);
 						const std::string saddle = dino.value("SaddleBlueprint", "");
 
@@ -105,84 +112,14 @@ namespace SafeZones::Commands
 			}
 		}
 	}
-	void SZGiveItems_RCON(RCONClientConnection* c, RCONPacket* p, UWorld*)
+	void SZGiveItems(APlayerController*, FString* cmd, bool)
 	{
-		TArray<FString> parsed;
-		p->Body.ParseIntoArray(parsed, L" ", true);
+		GiveZoneItems(*cmd);
+	}
 
-		if (parsed.IsValidIndex(1))
-		{
-			parsed.RemoveAt(0);
-			FString name = FString::Join(parsed, L" ");
-
-			nlohmann::basic_json<> safezone_config = FindZoneConfigByName(name.ToString());
-			if (safezone_config.empty())
-				return;
-
-			const auto& items_entry = safezone_config.value("ItemsConfig", nlohmann::json::object());
-
-			const auto safe_zone = SafeZoneManager::Get().FindZoneByName(name);
-			if (!safe_zone)
-				return;
-
-			for (AActor* actor : safe_zone->GetActorsInsideZone())
-			{
-				if (!actor->IsA(AShooterCharacter::GetPrivateStaticClass())
-					&& !actor->IsA(APrimalDinoCharacter::GetPrivateStaticClass()))
-					continue;
-
-				AShooterPlayerController* player = nullptr;
-				
-				if (actor->IsA(AShooterCharacter::GetPrivateStaticClass()))
-				{
-					player = ArkApi::GetApiUtils().FindControllerFromCharacter(
-						static_cast<AShooterCharacter*>(actor));
-				}
-				else
-				{
-					AShooterCharacter* rider = static_cast<APrimalDinoCharacter*>(actor)->RiderField().Get();
-					if (rider)
-					{
-						player = ArkApi::GetApiUtils().FindControllerFromCharacter(rider);
-					}
-				}
-
-				if (player)
-				{
-					// Give items
-					auto items_map = items_entry.value("Items", nlohmann::json::array());
-					for (const auto& item : items_map)
-					{
-						const int amount = item["Amount"];
-						const float quality = item["Quality"];
-						const bool force_blueprint = item["ForceBlueprint"];
-						std::string blueprint = item["Blueprint"];
-
-						TArray<UPrimalItem*> out;
-						FString fblueprint(blueprint.c_str());
-
-						player->GiveItem(&out, &fblueprint, amount, quality, force_blueprint, false, quality);
-					}
-
-					// Give dinos
-					auto dinos_map = items_entry.value("Dinos", nlohmann::json::array());
-					for (const auto& dino : dinos_map)
-					{
-						const int level = dino["Level"];
-						std::string blueprint = dino["Blueprint"];
-						const bool neuter = dino.value("Neutered", false);
-						const std::string saddle = dino.value("SaddleBlueprint", "");
-
-						const FString fblueprint(blueprint.c_str());
-
-						if (!safe_zone->cryopod_dinos)
-							ArkApi::GetApiUtils().SpawnDino(player, fblueprint, nullptr, level, true, neuter);
-						else
-							SafeZones::Tools::GiveDino(player, level, neuter, blueprint, saddle);
-					}
-				}
-			}
-		}
+	void SZGiveItems_RCON(RCONClientConnection*, RCONPacket* p, UWorld*)
+	{
+		GiveZoneItems(p->Body);
 	}
 
 	void SZEnterSettings(APlayerController*, FString* cmd, bool)
@@ -216,120 +153,56 @@ namespace SafeZones::Commands
 		}
 	}
 
-	void SZReloadConfig(APlayerController* player_controller, FString* cmd, bool)
+	bool ReloadZones()
+	{
+		try
+		{
+			ReadConfig();
+			SafeZoneManager::Get().ReloadConfiguredZones();
+			return true;
+		}
+		catch (const std::exception& error)
+		{
+			Log::GetLog()->error("SafeZone reload failed: {}", error.what());
+			return false;
+		}
+	}
+
+	void SZReloadConfig(APlayerController* player_controller, FString*, bool)
 	{
 		AShooterPlayerController* shooter_controller = static_cast<AShooterPlayerController*>(player_controller);
 
-		try
-		{
-			ReadConfig();
-		}
-		catch (const std::exception& error)
-		{
+		if (ReloadZones())
+			ArkApi::GetApiUtils().SendServerMessage(shooter_controller, {0, 1, 0}, "Reloaded config");
+		else
 			ArkApi::GetApiUtils().SendServerMessage(shooter_controller, {1, 0, 0}, "Failed to reload config");
-
-			Log::GetLog()->error(error.what());
-			return;
-		}
-
-		SafeZoneManager::Get().ReloadConfiguredZones();
-
-		ArkApi::GetApiUtils().SendServerMessage(shooter_controller, {0, 1, 0}, "Reloaded config");
 	}
+
 	void SZReloadConfig_RCON(RCONClientConnection* c, RCONPacket* p, UWorld*)
 	{
-		FString rep = L"Failed to reload config";
-
-		try
-		{
-			ReadConfig();
-		}
-		catch (const std::exception& error)
-		{
-			c->SendMessageW(p->Id, 0, &rep);
-
-			Log::GetLog()->error(error.what());
-			return;
-		}
-
-		SafeZoneManager::Get().ReloadConfiguredZones();
-
-		rep = L"Reloaded config";
+		FString rep = ReloadZones() ? L"Reloaded config" : L"Failed to reload config";
 		c->SendMessageW(p->Id, 0, &rep);
 	}
 
-	nlohmann::ordered_json default_config_zone;
-	void SZCreateZone(APlayerController* PC, FString* cmd, bool)
+	// Writes the whole file under another name first, so a failure can't leave config.json empty or cut off.
+	void WriteConfigFile(const nlohmann::ordered_json& content)
 	{
-		TArray<FString> parsed;
-		cmd->ParseIntoArray(parsed, L" ", true);
-
-		if (parsed.IsValidIndex(1))
+		const std::string config_path = ArkApi::Tools::GetCurrentDir() + "/ArkApi/Plugins/SafeZone/config.json";
+		const std::string new_path = config_path + ".new";
 		{
-			try
-			{
-				parsed.RemoveAt(0);
-				const FString name = FString::Join(parsed, L" ");
-
-				auto new_zone = default_config_zone;
-				new_zone["Name"] = name.ToString();
-
-				const FVector pos = ArkApi::GetApiUtils().GetPosition(PC);
-				std::vector<float> pos_vec{ pos.X, pos.Y, pos.Z };
-
-				new_zone["Position"] = pos_vec;
-				FString map_name;
-				ArkApi::GetApiUtils().GetShooterGameMode()->GetMapName(&map_name);
-
-				new_zone["ForMap"] = map_name.ToString();
-
-				const std::string config_path = ArkApi::Tools::GetCurrentDir() + "/ArkApi/Plugins/SafeZone/config.json";
-				std::ofstream file{ config_path };
-
-				config["SafeZones"].push_back(new_zone);
-
-				file << config.dump(1, '	');
-
-				file.close();
-
-				ReadConfig();
-			}
-			catch (const std::exception& error)
-			{
-				ArkApi::GetApiUtils().SendServerMessage((AShooterPlayerController*)PC, { 1, 0, 0 }, "Failed to create zone");
-
-				Log::GetLog()->error(error.what());
-				return;
-			}
+			std::ofstream file{ new_path, std::ios::trunc };
+			file << content.dump(1, '\t');
+			file.close();
+			if (!file)
+				throw std::runtime_error("Can't write " + new_path);
 		}
+		std::filesystem::rename(new_path, config_path);
 	}
 
-	void SZSpawnPoints_Console(APlayerController* PC, FString* cmd, bool)
+	// Default json for creating zones with command
+	nlohmann::ordered_json DefaultZone()
 	{
-		if (PC)
-		{
-			TArray<FString>* spawnPoints = UPrimalGameData::BPGetGameData()->GetPlayerSpawnRegions(ArkApi::GetApiUtils().GetWorld());
-
-			for (auto& zone : *spawnPoints)
-				ArkApi::GetApiUtils().SendChatMessage((AShooterPlayerController*)PC, "SafeZones", *zone);
-		}
-	}
-	void SZSpawnPoints_Rcon(RCONClientConnection* c, RCONPacket* p, UWorld*)
-	{
-		if (c
-			&& p)
-		{
-			TArray<FString>* spawnPoints = UPrimalGameData::BPGetGameData()->GetPlayerSpawnRegions(ArkApi::GetApiUtils().GetWorld());
-
-			for (auto& zone : *spawnPoints)
-				c->SendMessageW(p->Id, 0, &zone);
-		}
-	}
-
-	void Init()
-	{
-		// Default json for creating zones with command
-		auto& new_zone = default_config_zone;
+		nlohmann::ordered_json new_zone;
 		new_zone["Name"] = "";
 		new_zone["Position"] = std::vector<float>{};
 		new_zone["ForMap"] = "";
@@ -372,29 +245,105 @@ namespace SafeZones::Commands
 			"You are not allowed to leave",
 		};
 
-		auto& commands = ArkApi::GetCommands();
+		return new_zone;
+	}
 
-		commands.AddConsoleCommand("SZGiveItems", &SZGiveItems);
-		commands.AddRconCommand("SZGiveItems", &SZGiveItems_RCON);
-		commands.AddConsoleCommand("SZEnterSettings", &SZEnterSettings);
-		commands.AddConsoleCommand("SZReloadConfig", &SZReloadConfig);
-		commands.AddRconCommand("SZReloadConfig", &SZReloadConfig_RCON);
-		commands.AddConsoleCommand("SZCreateZone", &SZCreateZone);
-		commands.AddConsoleCommand("SZShowSpawnPoints", &SZSpawnPoints_Console);
-		commands.AddRconCommand("SZShowSpawnPoints", &SZSpawnPoints_Rcon);
+	void SZCreateZone(APlayerController* PC, FString* cmd, bool)
+	{
+		TArray<FString> parsed;
+		cmd->ParseIntoArray(parsed, L" ", true);
+
+		if (parsed.IsValidIndex(1))
+		{
+			try
+			{
+				parsed.RemoveAt(0);
+				const FString name = FString::Join(parsed, L" ");
+
+				auto new_zone = DefaultZone();
+				new_zone["Name"] = name.ToString();
+
+				const FVector pos = ArkApi::GetApiUtils().GetPosition(PC);
+				std::vector<float> pos_vec{ pos.X, pos.Y, pos.Z };
+
+				new_zone["Position"] = pos_vec;
+
+				auto* game_mode = ArkApi::GetApiUtils().GetShooterGameMode();
+				if (!game_mode)
+					throw std::runtime_error("The map is still loading");
+				FString map_name;
+				game_mode->GetMapName(&map_name);
+
+				new_zone["ForMap"] = map_name.ToString();
+
+				// Start from the file, not from memory: if it couldn't be loaded, nothing is overwritten.
+				ReadConfig();
+				auto new_config = config;
+				new_config["SafeZones"].push_back(new_zone);
+				WriteConfigFile(new_config);
+
+				ReadConfig();
+			}
+			catch (const std::exception& error)
+			{
+				ArkApi::GetApiUtils().SendServerMessage((AShooterPlayerController*)PC, { 1, 0, 0 }, "Failed to create zone");
+
+				Log::GetLog()->error("SafeZone could not create the zone: {}", error.what());
+				return;
+			}
+		}
+	}
+
+	TArray<FString> SpawnRegions()
+	{
+		auto* world = ArkApi::GetApiUtils().GetWorld();
+		auto* game_data = world ? UPrimalGameData::BPGetGameData() : nullptr;
+		const auto* regions = game_data ? game_data->GetPlayerSpawnRegions(world) : nullptr;
+		return regions ? *regions : TArray<FString>();
+	}
+
+	void SZSpawnPoints_Console(APlayerController* PC, FString*, bool)
+	{
+		if (PC)
+		{
+			for (const auto& zone : SpawnRegions())
+				ArkApi::GetApiUtils().SendChatMessage((AShooterPlayerController*)PC, "SafeZones", *zone);
+		}
+	}
+
+	void SZSpawnPoints_Rcon(RCONClientConnection* c, RCONPacket* p, UWorld*)
+	{
+		if (c
+			&& p)
+		{
+			auto regions = SpawnRegions();
+			for (auto& zone : regions)
+				c->SendMessageW(p->Id, 0, &zone);
+		}
+	}
+
+	namespace
+	{
+		std::vector<PluginGuards::Registration> registrations;
+	}
+
+	void Init()
+	{
+		std::vector<PluginGuards::Registration> next;
+		next.reserve(8);
+		next.push_back(PluginGuards::ConsoleCommand("SZGiveItems", &SZGiveItems));
+		next.push_back(PluginGuards::RconCommand("SZGiveItems", &SZGiveItems_RCON));
+		next.push_back(PluginGuards::ConsoleCommand("SZEnterSettings", &SZEnterSettings));
+		next.push_back(PluginGuards::ConsoleCommand("SZReloadConfig", &SZReloadConfig));
+		next.push_back(PluginGuards::RconCommand("SZReloadConfig", &SZReloadConfig_RCON));
+		next.push_back(PluginGuards::ConsoleCommand("SZCreateZone", &SZCreateZone));
+		next.push_back(PluginGuards::ConsoleCommand("SZShowSpawnPoints", &SZSpawnPoints_Console));
+		next.push_back(PluginGuards::RconCommand("SZShowSpawnPoints", &SZSpawnPoints_Rcon));
+		registrations = std::move(next);
 	}
 
 	void Clean()
 	{
-		auto& commands = ArkApi::GetCommands();
-
-		commands.RemoveConsoleCommand("SZGiveItems");
-		commands.RemoveRconCommand("SZGiveItems");
-		commands.RemoveConsoleCommand("SZEnterSettings");
-		commands.RemoveConsoleCommand("SZReloadConfig");
-		commands.RemoveRconCommand("SZReloadConfig");
-		commands.RemoveConsoleCommand("SZCreateZone");
-		commands.RemoveRconCommand("SZShowSpawnPoints");
-		commands.RemoveConsoleCommand("SZShowSpawnPoints");
+		registrations.clear();
 	}
 }

@@ -1,6 +1,6 @@
 {
   "FullName":"Structures Limit",
   "Description":"Local source build - limit structures of a tribe or player across the map",
-  "Version":2.6,
+  "Version":2.7,
   "MinApiVersion":3.56
 }

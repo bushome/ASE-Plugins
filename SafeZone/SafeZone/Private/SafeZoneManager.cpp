@@ -140,6 +140,10 @@ namespace SafeZones
 	{
 		while (all_safezones_.Num() > 0)
 			RemoveSafeZone(all_safezones_.Last()->name);
+
+		// Give the arrays' game memory back now, not when the DLL is freed.
+		all_safezones_.Empty();
+		default_safezones_.Empty();
 	}
 
 	void SafeZoneManager::TrackBubble(const SafeZone* zone, AActor* bubble)
@@ -173,10 +177,11 @@ namespace SafeZones
 		FRotator rotation{ 0, 0, 0 };
 
 		UClass* sphere_class = ATriggerSphere::GetClass();
+		auto* world = ArkApi::GetApiUtils().GetWorld();
 
-		if (sphere_class)
+		if (sphere_class && world)
 		{
-			AActor* actor = ArkApi::GetApiUtils().GetWorld()->SpawnActor(sphere_class, &location, &rotation, &spawn_parameters);
+			AActor* actor = world->SpawnActor(sphere_class, &location, &rotation, &spawn_parameters);
 
 			if (!actor)
 			{
@@ -288,6 +293,7 @@ namespace SafeZones
 		}
 
 		bool is_protected = false;
+		auto* game_mode = ArkApi::GetApiUtils().GetShooterGameMode();
 
 		for (const auto& safe_zone : all_safezones_)
 		{
@@ -302,7 +308,7 @@ namespace SafeZones
 						is_protected = true;
 					}
 					else if (safe_zone->prevent_friendly_fire
-						&& (teamid_damaged == teamid_causer || ArkApi::GetApiUtils().GetShooterGameMode()->AreTribesAllied(teamid_damaged, teamid_causer)))
+						&& (teamid_damaged == teamid_causer || (game_mode && game_mode->AreTribesAllied(teamid_damaged, teamid_causer))))
 					{
 						is_protected = true;
 					}
@@ -380,9 +386,10 @@ namespace SafeZones
 
 		out.Empty();
 
-		static FString path("Blueprint'/Game/Extinction/CoreBlueprints/HordeCrates/StorageBox_HordeShield.StorageBox_HordeShield'");
+		// Looked up every time: the class can be unloaded with the map it was loaded for.
+		FString path("Blueprint'/Game/Extinction/CoreBlueprints/HordeCrates/StorageBox_HordeShield.StorageBox_HordeShield'");
 
-		static UClass* bubble_class = UVictoryCore::BPLoadClass(&path);
+		UClass* bubble_class = UVictoryCore::BPLoadClass(&path);
 
 		if (!bubble_class)
 			return;

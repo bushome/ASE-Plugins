@@ -1,7 +1,7 @@
 {
   "FullName":"Safe Zone",
-  "Description":"(3.46 local) Create Safe Zones",
-  "Version":3.46,
+  "Description":"(3.47) Create Safe Zones",
+  "Version":3.47,
   "MinApiVersion":3.56,
   "ResourceId":-1,
   "Dependencies":[

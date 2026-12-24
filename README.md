@@ -44,6 +44,7 @@ When upgrading, replace `ArkShop.dll` and `PluginInfo.json` (the server shows th
 ### Repository
 
 - Plugin set and versions, retired plugins, API lines, C++20 builds for every plugin, ExtendedRcon on the official API. [Details](docs/changes/plugins-and-builds.md)
+- The eight smaller plugins: C++20, crash fixes in ExtendedRcon and SafeZone, and errors inside hooks no longer end the server. [Details](docs/changes/smaller-plugins-review.md)
 
 Both ArkShop and Permissions bundle nlohmann/json 3.12.0 and build with Visual Studio 2026 (v145 toolset).
 

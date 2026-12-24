@@ -2,13 +2,13 @@
 
 #include "Helper.h"
 #include "HomeSystem.h"
+#include "PluginGuards.h"
 
 #include <SQLiteCpp/Transaction.h>
 
 namespace
 {
-	FString registered_command;
-	bool registered = false;
+	PluginGuards::Registration tp_command;
 
 	std::optional<int64> ReadCooldown(uint64 steam_id)
 	{
@@ -114,17 +114,11 @@ namespace Teleport
 {
 	void Init()
 	{
-		registered_command = ArkHome::GetText("TpCmd");
-		registered = true;
-		ArkApi::GetCommands().AddChatCommand(registered_command, &TpCmd);
+		tp_command = PluginGuards::ChatCommand(ArkHome::GetText("TpCmd"), &TpCmd);
 	}
 
 	void Unload()
 	{
-		if (registered)
-		{
-			ArkApi::GetCommands().RemoveChatCommand(registered_command);
-			registered = false;
-		}
+		tp_command = {}; // also frees the command's name, which is game memory
 	}
 }

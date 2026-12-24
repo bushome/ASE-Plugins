@@ -3,7 +3,10 @@
 #include <API/ARK/Ark.h>
 
 #include <fstream>
+#include <memory>
 #include <optional>
+
+#include "PluginGuards.h"
 
 #pragma comment(lib, "ArkApi.lib")
 
@@ -83,8 +86,20 @@ namespace
 	std::unordered_map<UClass*, ClassRule> class_rules;
 	UWorld* counted_world = nullptr;
 	std::chrono::steady_clock::time_point next_recount;
-	bool commands_started = false;
-	bool loaded = false;
+
+	// Members are released in reverse order: the commands and timer first, the counting hooks last.
+	struct Registrations
+	{
+		PluginGuards::HookGuard destroyed_hook;
+		PluginGuards::HookGuard placed_hook;
+		PluginGuards::HookGuard join_tribe_hook;
+		PluginGuards::HookGuard placement_hook;
+		PluginGuards::Registration timer;
+		PluginGuards::Registration show_command;
+		PluginGuards::Registration get_bp_command;
+	};
+
+	std::unique_ptr<Registrations> registrations;
 
 	Settings ReadConfig()
 	{
@@ -230,6 +245,28 @@ namespace
 		return team.by_rule.empty() ? 0 : team.by_rule[rule];
 	}
 
+	bool CheckPlacement(APrimalStructure& structure, APlayerController* controller)
+	{
+		auto* player = ShooterController(controller);
+		if (!player || (settings.ignore_admin && player->bIsAdmin()()))
+			return true;
+
+		Update();
+		const int team = player->TargetingTeamField();
+		if (!counted_world || team == 0)
+			return true;
+
+		const auto& current = TeamCounts(team);
+		const auto rule = RuleForStructure(structure);
+		if (current.total < settings.max_amount &&
+			(!rule || RuleCount(current, *rule) < settings.rules[*rule].limit))
+			return true;
+
+		ArkApi::GetApiUtils().SendNotification(player, FColorList::Red, settings.notification_scale,
+			settings.notification_time, nullptr, L"{}", *settings.reached_limit);
+		return false;
+	}
+
 	int Hook_APrimalStructure_IsAllowedToBuild(APrimalStructure* structure, APlayerController* controller, FVector location,
 		FRotator rotation, FPlacementData* placement, bool skip_range, FRotator view, bool final_placement)
 	{
@@ -238,44 +275,37 @@ namespace
 		if (result != PlacementAllowed || !final_placement)
 			return result;
 
-		auto* player = ShooterController(controller);
-		if (!player || (settings.ignore_admin && player->bIsAdmin()()))
-			return result;
-
-		Update();
-		const int team = player->TargetingTeamField();
-		if (!counted_world || team == 0)
-			return result;
-
-		const auto& current = TeamCounts(team);
-		const auto rule = RuleForStructure(*structure);
-		if (current.total < settings.max_amount &&
-			(!rule || RuleCount(current, *rule) < settings.rules[*rule].limit))
-			return result;
-
-		ArkApi::GetApiUtils().SendNotification(player, FColorList::Red, settings.notification_scale,
-			settings.notification_time, nullptr, L"{}", *settings.reached_limit);
-		return PlacementDenied;
+		// No exception may leave a hook. If the limit can't be checked, the game's own answer stands.
+		return PluginGuards::Guarded("StructuresLimit placement check",
+			[&] { return CheckPlacement(*structure, controller) ? result : PlacementDenied; }, [&] { return result; });
 	}
 
 	void Hook_APrimalStructure_PlacedStructure(APrimalStructure* structure, AShooterPlayerController* player)
 	{
 		APrimalStructure_PlacedStructure_original(structure, player);
-		if (!structure->bPendingKillPending()())
-			CountStructure(counts, *structure);
+		PluginGuards::Guarded("StructuresLimit placed structure", [&]
+		{
+			if (!structure->bPendingKillPending()())
+				CountStructure(counts, *structure);
+		}, [] {});
+	}
+
+	void ForgetStructure(const APrimalStructure* structure)
+	{
+		const auto found = counts.actors.find(structure);
+		if (found == counts.actors.end())
+			return;
+
+		auto& team = counts.teams.at(found->second.team);
+		--team.total;
+		if (found->second.rule)
+			--team.by_rule[*found->second.rule];
+		counts.actors.erase(found);
 	}
 
 	void Hook_APrimalStructure_Destroyed(APrimalStructure* structure)
 	{
-		const auto found = counts.actors.find(structure);
-		if (found != counts.actors.end())
-		{
-			auto& team = counts.teams.at(found->second.team);
-			--team.total;
-			if (found->second.rule)
-				--team.by_rule[*found->second.rule];
-			counts.actors.erase(found);
-		}
+		PluginGuards::Guarded("StructuresLimit destroyed structure", [&] { ForgetStructure(structure); }, [] {});
 		APrimalStructure_Destroyed_original(structure);
 	}
 
@@ -294,8 +324,8 @@ namespace
 		return false;
 	}
 
-	bool Hook_AShooterPlayerState_AddToTribe(AShooterPlayerState* state, FTribeData* tribe, bool merge, bool force,
-		bool from_invite, APlayerController* inviter)
+	bool MayJoinTribe(AShooterPlayerState* state, FTribeData* tribe, bool merge, bool force, bool from_invite,
+		APlayerController* inviter)
 	{
 		auto* player = ShooterController(state->GetOwnerController());
 		auto* current_tribe = state->MyTribeDataField();
@@ -318,6 +348,16 @@ namespace
 				return false;
 			}
 		}
+		return true;
+	}
+
+	bool Hook_AShooterPlayerState_AddToTribe(AShooterPlayerState* state, FTribeData* tribe, bool merge, bool force,
+		bool from_invite, APlayerController* inviter)
+	{
+		const bool allowed = PluginGuards::Guarded("StructuresLimit tribe check",
+			[&] { return MayJoinTribe(state, tribe, merge, force, from_invite, inviter); }, [] { return true; });
+		if (!allowed)
+			return false;
 
 		const bool added = AShooterPlayerState_AddToTribe_original(state, tribe, merge, force, from_invite, inviter);
 		if (added)
@@ -374,76 +414,53 @@ namespace
 		Log::GetLog()->info("Structure blueprint: {}", path.ToString());
 	}
 
-	template <typename Hook>
-	void InstallHook(const char* name, Hook* detour, Hook** original)
+	void ClearState()
 	{
-		if (!ArkApi::GetHooks().SetHook(name, detour, original))
-			throw std::runtime_error(std::string("Could not install StructuresLimit hook ") + name);
-	}
-
-	template <typename Hook>
-	void RemoveHook(const char* name, Hook* detour, Hook*& original)
-	{
-		if (!original)
-			return;
-
-		if (ArkApi::GetHooks().DisableHook(name, detour))
-			original = nullptr;
-		else
-			Log::GetLog()->error("Could not remove StructuresLimit hook {}", name);
+		counts = {};
+		class_rules = {};
+		settings = {};
+		counted_world = nullptr;
+		next_recount = {};
 	}
 }
 
 extern "C" __declspec(dllexport) void Plugin_Unload()
 {
-	if (commands_started)
-	{
-		auto& commands = ArkApi::GetCommands();
-		commands.RemoveConsoleCommand("GetBp");
-		commands.RemoveChatCommand(settings.show_command);
-		commands.RemoveOnTimerCallback("StructuresLimit");
-		commands_started = false;
-	}
-
-	RemoveHook(PlacementHook, &Hook_APrimalStructure_IsAllowedToBuild, APrimalStructure_IsAllowedToBuild_original);
-	RemoveHook(JoinTribeHook, &Hook_AShooterPlayerState_AddToTribe, AShooterPlayerState_AddToTribe_original);
-	RemoveHook(PlacedHook, &Hook_APrimalStructure_PlacedStructure, APrimalStructure_PlacedStructure_original);
-	RemoveHook(DestroyedHook, &Hook_APrimalStructure_Destroyed, APrimalStructure_Destroyed_original);
-	counts = {};
-	class_rules.clear();
-	counted_world = nullptr;
-	next_recount = {};
-	loaded = false;
+	registrations.reset();
+	ClearState();
 }
 
 extern "C" __declspec(dllexport) void Plugin_Init()
 {
-	if (loaded)
+	if (registrations)
 		return;
 
 	Log::Get().Init("StructuresLimit");
-	settings = ReadConfig();
 
 	try
 	{
-		InstallHook(DestroyedHook, &Hook_APrimalStructure_Destroyed, &APrimalStructure_Destroyed_original);
-		InstallHook(PlacedHook, &Hook_APrimalStructure_PlacedStructure, &APrimalStructure_PlacedStructure_original);
-		InstallHook(JoinTribeHook, &Hook_AShooterPlayerState_AddToTribe, &AShooterPlayerState_AddToTribe_original);
-		InstallHook(PlacementHook, &Hook_APrimalStructure_IsAllowedToBuild, &APrimalStructure_IsAllowedToBuild_original);
+		settings = ReadConfig();
 
-		auto& commands = ArkApi::GetCommands();
-		commands_started = true;
-		commands.AddOnTimerCallback("StructuresLimit", &Update);
-		commands.AddChatCommand(settings.show_command, &ShowStructuresLimits);
-		commands.AddConsoleCommand("GetBp", &GetBpPathCmd);
+		auto next = std::make_unique<Registrations>();
+		next->destroyed_hook = PluginGuards::HookGuard(DestroyedHook, &Hook_APrimalStructure_Destroyed,
+			&APrimalStructure_Destroyed_original);
+		next->placed_hook = PluginGuards::HookGuard(PlacedHook, &Hook_APrimalStructure_PlacedStructure,
+			&APrimalStructure_PlacedStructure_original);
+		next->join_tribe_hook = PluginGuards::HookGuard(JoinTribeHook, &Hook_AShooterPlayerState_AddToTribe,
+			&AShooterPlayerState_AddToTribe_original);
+		next->placement_hook = PluginGuards::HookGuard(PlacementHook, &Hook_APrimalStructure_IsAllowedToBuild,
+			&APrimalStructure_IsAllowedToBuild_original);
+		next->timer = PluginGuards::TimerCallback("StructuresLimit", &Update);
+		next->show_command = PluginGuards::ChatCommand(settings.show_command, &ShowStructuresLimits);
+		next->get_bp_command = PluginGuards::ConsoleCommand("GetBp", &GetBpPathCmd);
 
 		if (ArkApi::GetApiUtils().GetStatus() == ArkApi::ServerStatus::Ready)
 			Update();
-		loaded = true;
+		registrations = std::move(next);
 	}
 	catch (...)
 	{
-		Plugin_Unload();
+		ClearState();
 		throw;
 	}
 }

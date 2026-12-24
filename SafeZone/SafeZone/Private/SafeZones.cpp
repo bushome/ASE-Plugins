@@ -19,10 +19,17 @@ namespace SafeZones
 	namespace
 	{
 		bool loaded = false;
-		bool commands_started = false;
 
 		void ValidateZoneConfig(const nlohmann::ordered_json& candidate)
 		{
+			if (!candidate.is_object())
+				throw std::runtime_error("config.json must be a JSON object");
+			// Read by hooks later, where a wrong type would come too late.
+			candidate.value("AdminsIgnoreRestrictions", false);
+			candidate.value("LogEnterAndLeave", false);
+			candidate.value("NotificationScale", 1.0f);
+			candidate.value("NotificationDisplayTime", 5.0f);
+
 			const auto zones = candidate.value("SafeZones", nlohmann::ordered_json::array());
 			if (!zones.is_array())
 				throw std::runtime_error("SafeZones must be an array");
@@ -95,11 +102,7 @@ namespace SafeZones
 	{
 		Tools::Timer::Get().Stop();
 		Hooks::RemoveHooks();
-		if (commands_started)
-		{
-			Commands::Clean();
-			commands_started = false;
-		}
+		Commands::Clean();
 		SafeZoneManager::Get().ClearZones();
 		loaded = false;
 	}
@@ -119,15 +122,15 @@ namespace SafeZones
 		}
 		catch (const std::exception& error)
 		{
-			Log::GetLog()->error(error.what());
-			return;
+			// Carry on without zones, so SZReloadConfig can pick up the corrected file.
+			Log::GetLog()->error("SafeZone config.json was not loaded, no zones are active: {}", error.what());
+			config = nlohmann::ordered_json::object();
 		}
 
 		try
 		{
 			Tools::Timer::Get().Start();
 			Hooks::InitHooks();
-			commands_started = true;
 			Commands::Init();
 
 			if (ArkApi::GetApiUtils().GetStatus() == ArkApi::ServerStatus::Ready)

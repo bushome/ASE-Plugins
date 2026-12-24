@@ -1,7 +1,7 @@
 {
   "FullName":"Remove Personal Ownership",
   "Description":"Removes your personal ownership of structures",
-  "Version":1.2,
+  "Version":1.3,
   "MinApiVersion":3.56,
   "ResourceId":-1
 }

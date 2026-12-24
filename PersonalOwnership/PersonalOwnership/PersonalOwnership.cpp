@@ -1,5 +1,9 @@
 #include <API/ARK/Ark.h>
 
+#include <memory>
+
+#include "PluginGuards.h"
+
 #pragma comment(lib, "ArkApi.lib")
 
 namespace
@@ -105,20 +109,33 @@ void RemoveAllOwnershipCmd(APlayerController* player_controller, FString*, bool)
 	ClearAimedStructures(player_controller, true);
 }
 
+namespace
+{
+	struct PluginState
+	{
+		PluginGuards::Registration radius_command;
+		PluginGuards::Registration aimed_command;
+		PluginGuards::Registration aimed_all_command;
+	};
+
+	std::unique_ptr<PluginState> state;
+}
+
 extern "C" __declspec(dllexport) void Plugin_Init()
 {
+	if (state)
+		return;
+
 	Log::Get().Init("RemoveOwnership");
 
-	auto& commands = ArkApi::GetCommands();
-	commands.AddConsoleCommand("RemoveOwnershipRadius", &RemoveOwnershipRadiusCmd);
-	commands.AddConsoleCommand("RemoveOwnership", &RemoveOwnershipCmd);
-	commands.AddConsoleCommand("RemoveAllOwnership", &RemoveAllOwnershipCmd);
+	auto next = std::make_unique<PluginState>();
+	next->radius_command = PluginGuards::ConsoleCommand("RemoveOwnershipRadius", &RemoveOwnershipRadiusCmd);
+	next->aimed_command = PluginGuards::ConsoleCommand("RemoveOwnership", &RemoveOwnershipCmd);
+	next->aimed_all_command = PluginGuards::ConsoleCommand("RemoveAllOwnership", &RemoveAllOwnershipCmd);
+	state = std::move(next);
 }
 
 extern "C" __declspec(dllexport) void Plugin_Unload()
 {
-	auto& commands = ArkApi::GetCommands();
-	commands.RemoveConsoleCommand("RemoveOwnershipRadius");
-	commands.RemoveConsoleCommand("RemoveOwnership");
-	commands.RemoveConsoleCommand("RemoveAllOwnership");
+	state.reset();
 }

@@ -52,7 +52,7 @@ namespace SafeZones
 		}
 		else
 		{
-			Log::GetLog()->critical("Failed to initialize zone \"{}\"", API::Tools::Utf8Encode(*name));
+			Log::GetLog()->critical("Failed to initialize zone \"{}\"", API::Tools::Utf8Encode(*this->name));
 		}
 
 	}
@@ -254,6 +254,8 @@ namespace SafeZones
 			&& Pawn)
 		{
 			UCharacterMovementComponent* MovementComp = Pawn->CharacterMovementField().Object;
+			if (!MovementComp || !Sphere->RootComponentField() || !Pawn->RootComponentField())
+				return;
 
 			const FVector sphere_loc = Sphere->RootComponentField()->RelativeLocationField();
 			const FVector pawn_loc = Pawn->RootComponentField()->RelativeLocationField();
@@ -287,12 +289,11 @@ namespace SafeZones
 			Pawn->TagsField().Add(FName("IgnoreSzNotification", EFindName::FNAME_Add));
 			SafeZones::Tools::Timer::Get().DelayExec([](TWeakObjectPtr<APrimalCharacter> PawnPtr)
 				{
-					int idx = 0;
 					auto* pawn = PawnPtr.Get();
 					if (!pawn)
 						return;
 					TArray<FName>& tags = pawn->TagsField();
-					for (int i = 0; i < tags.Num(); i++)
+					for (int i = tags.Num() - 1; i >= 0; i--)
 					{
 						FName& tag = tags[i];
 						if (tag.ToString() == FString("IgnoreSzNotification"))
@@ -307,10 +308,12 @@ namespace SafeZones
 
 	void SafeZone::SpawnBubble()
 	{
-		static FString path("Blueprint'/Game/Extinction/CoreBlueprints/HordeCrates/StorageBox_HordeShield.StorageBox_HordeShield'");
-		static UClass* bubble_class = UVictoryCore::BPLoadClass(&path);
+		// Looked up every time: the class can be unloaded with the map it was loaded for.
+		FString path("Blueprint'/Game/Extinction/CoreBlueprints/HordeCrates/StorageBox_HordeShield.StorageBox_HordeShield'");
+		UClass* bubble_class = UVictoryCore::BPLoadClass(&path);
+		auto* world = ArkApi::GetApiUtils().GetWorld();
 
-		if (!bubble_class)
+		if (!bubble_class || !world)
 		{
 			Log::GetLog()->error("Failed to spawn bubble for zone {}", name.ToString());
 			return;
@@ -320,7 +323,7 @@ namespace SafeZones
 		FActorSpawnParameters params;
 		params.bDeferBeginPlay = true;
 
-		AActor* actor = ArkApi::GetApiUtils().GetWorld()->SpawnActor(bubble_class, &position, &rot, &params);
+		AActor* actor = world->SpawnActor(bubble_class, &position, &rot, &params);
 
 		if (!actor)
 		{
@@ -332,7 +335,8 @@ namespace SafeZones
 
 		// Shield color
 		UProperty* color_prop = structure->FindProperty(FName("ShieldColor", EFindName::FNAME_Add));
-		color_prop->Set(structure, bubble_color);
+		if (color_prop)
+			color_prop->Set(structure, bubble_color);
 		structure->MulticastProperty(FName("ShieldColor", EFindName::FNAME_Add));
 
 		structure->BeginPlay();
@@ -343,10 +347,12 @@ namespace SafeZones
 
 		// Vars to disable some stuff of the shield so it doesn't bug
 		UProperty* level_prop = structure->FindProperty(FName("CurrentLevel", EFindName::FNAME_Add));
-		level_prop->Set(structure, 1);
+		if (level_prop)
+			level_prop->Set(structure, 1);
 		
 		UProperty* bool_prop = structure->FindProperty(FName("bIntermissionShield", EFindName::FNAME_Add));
-		bool_prop->Set(structure, true);
+		if (bool_prop)
+			bool_prop->Set(structure, true);
 
 		UFunction* netUpdateFunc = actor->FindFunctionChecked(FName("NetRefreshRadiusScale", EFindName::FNAME_Add));
 		if (netUpdateFunc)
@@ -409,7 +415,8 @@ namespace SafeZones
 	void SafeZone::CheckTeleportForCharacter(APrimalCharacter* character)
 	{
 		if (bEnableOnEnterTeleport
-			&& character)
+			&& character
+			&& character->RootComponentField())
 		{
 			if (character->IsA(APrimalDinoCharacter::GetPrivateStaticClass()))
 			{

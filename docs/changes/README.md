@@ -23,3 +23,4 @@ New changes get a page here when they are added.
 ## Repository
 
 - [Plugin set, API lines and builds](plugins-and-builds.md)
+- [C++ and resource ownership review of the smaller plugins](smaller-plugins-review.md)

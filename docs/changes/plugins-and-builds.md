@@ -6,20 +6,20 @@
 
 | Plugin | Version |
 |---|---|
-| AdminsPermissions | 1.5 |
-| ArkAdvert | 1.3 |
-| ArkHomes | 1.3 |
-| ArkShop | 3.06 |
-| CustomChat | 1.4 |
-| ExtendedRcon | 2.8 |
-| Permissions | 2.1 |
-| PersonalOwnership | 1.2 |
-| SafeZone | 3.46 |
-| StructuresLimit | 2.6 |
+| AdminsPermissions | 1.6 |
+| ArkAdvert | 1.4 |
+| ArkHomes | 1.4 |
+| ArkShop | 4.0 |
+| CustomChat | 1.5 |
+| ExtendedRcon | 2.9 |
+| Permissions | 3.0 |
+| PersonalOwnership | 1.3 |
+| SafeZone | 3.47 |
+| StructuresLimit | 2.7 |
 
 Retired from this repository, because the base game's settings already cover them or maintained open-source alternatives exist: AllEngrams, AlternativeCommands, AntiFlyerCarry, AtlasShop, DinoColors, NoCollision, PluginCrashManager, ShopRewards, TribeMotd, UnicodeRcon.
 
-ExtendedRcon looks up its tribe-log functions at run time, so it builds and runs on the official AseApi too. SafeZone 3.46 has not been built and tested in this repository yet.
+ExtendedRcon looks up its tribe-log functions at run time, so it builds and runs on the official AseApi too. SafeZone has not been built and tested in this repository yet.
 
 ## API lines
 
@@ -35,7 +35,7 @@ Built against either line, ArkShop and Permissions need only the exports the off
 ## Build
 
 - Visual Studio 2026 (v145 toolset).
-- ArkShop builds as C++20, which the current AseApi headers need, and its sold-item restore uses the 10-argument `AddItem` that every AseApi build has.
+- Every plugin builds as C++20, which the current AseApi headers need, without whole-program optimization except ArkShop and Permissions. ArkShop's sold-item restore uses the 10-argument `AddItem` that every AseApi build has.
 - nlohmann/json 3.12.0; build warnings cleared.
 
 ## How to verify it yourself

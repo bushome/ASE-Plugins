@@ -33,7 +33,7 @@
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Ark|x64'">
     <LinkIncremental>false</LinkIncremental>
     <LibraryPath>$(ProjectDir)..\..\..\ARK-Server-API\out_lib;$(LibraryPath)</LibraryPath>
-    <IncludePath>$(ProjectDir)..\..\..\ARK-Server-API\version\Core\Public;$(IncludePath)</IncludePath>
+    <IncludePath>$(ProjectDir)..\..\Common;$(ProjectDir)..\..\..\ARK-Server-API\version\Core\Public;$(IncludePath)</IncludePath>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Ark|x64'">
     <ClCompile>
@@ -59,6 +59,7 @@
     <ClCompile Include="ExtendedRcon.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="..\..\Common\PluginGuards.h" />
     <ClInclude Include="Helper.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

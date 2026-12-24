@@ -45,7 +45,7 @@
   <PropertyGroup Label="UserMacros" />
   <PropertyGroup>
     <LibraryPath>$(ProjectDir)..\..\..\ARK-Server-API\out_lib;$(LibraryPath)</LibraryPath>
-    <IncludePath>$(ProjectDir)..\..\..\ARK-Server-API\version\Core\Public;$(IncludePath)</IncludePath>
+    <IncludePath>$(ProjectDir)..\..\Common;$(ProjectDir)..\..\..\ARK-Server-API\version\Core\Public;$(IncludePath)</IncludePath>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
@@ -95,6 +95,7 @@
     <ClCompile Include="CustomChat.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="..\..\Common\PluginGuards.h" />
     <ClInclude Include="json.hpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

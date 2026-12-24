@@ -1,6 +1,11 @@
 #include "Helper.h"
 
+#include <limits>
 #include <memory>
+#include <stdexcept>
+#include <vector>
+
+#include "PluginGuards.h"
 
 #pragma comment(lib, "ArkApi.lib")
 
@@ -43,6 +48,58 @@ namespace
 			*offset = found;
 		return found != 0;
 	}
+}
+
+namespace
+{
+	// Dino IDs are unsigned 32-bit numbers. The signed form of the upper half is accepted as well.
+	unsigned int ParseDinoId(const FString& text)
+	{
+		const long long value = std::stoll(*text);
+		if (value < (std::numeric_limits<int>::min)() || value > (std::numeric_limits<unsigned int>::max)())
+			throw std::out_of_range("dino ID");
+		return static_cast<unsigned int>(value);
+	}
+
+	// Runs visit for every connected player. False if there's no world yet.
+	template <typename Visitor>
+	bool ForEachPlayer(Visitor&& visit)
+	{
+		UWorld* world = ArkApi::GetApiUtils().GetWorld();
+		if (!world)
+			return false;
+
+		// A copy: visiting a player can change the game's own list.
+		const auto player_controllers = world->PlayerControllerListField();
+		for (TWeakObjectPtr<APlayerController> player_controller : player_controllers)
+		{
+			APlayerController* controller = player_controller.Get();
+			if (controller && controller->IsA(AShooterPlayerController::GetPrivateStaticClass()))
+				visit(static_cast<AShooterPlayerController*>(controller));
+		}
+		return true;
+	}
+
+	// Runs visit for every dino of a team. False if there's no world yet.
+	template <typename Visitor>
+	bool ForEachTeamDino(int team, Visitor&& visit)
+	{
+		UWorld* world = ArkApi::GetApiUtils().GetWorld();
+		if (!world)
+			return false;
+
+		TArray<AActor*> found_actors;
+		UGameplayStatics::GetAllActorsOfClass(reinterpret_cast<UObject*>(world), APrimalDinoCharacter::GetPrivateStaticClass(),
+		                                      &found_actors);
+		for (AActor* actor : found_actors)
+		{
+			if (actor && actor->TargetingTeamField() == team)
+				visit(static_cast<APrimalDinoCharacter*>(actor));
+		}
+		return true;
+	}
+
+	constexpr auto server_not_ready = "The server is still starting";
 }
 
 void GiveItemNum(RCONClientConnection* rcon_connection, RCONPacket* rcon_packet, UWorld*)
@@ -164,12 +221,13 @@ void GiveItemToAll(RCONClientConnection* rcon_connection, RCONPacket* rcon_packe
 			return;
 		}
 
-		const auto& player_controllers = ArkApi::GetApiUtils().GetWorld()->PlayerControllerListField();
-		for (TWeakObjectPtr<APlayerController> player_controller : player_controllers)
+		if (!ForEachPlayer([&](AShooterPlayerController* shooter_pc)
+			{
+				GiveItem(shooter_pc, &blueprint, quantity, quality, force_bp);
+			}))
 		{
-			AShooterPlayerController* shooter_pc = static_cast<AShooterPlayerController*>(player_controller.Get());
-
-			GiveItem(shooter_pc, &blueprint, quantity, quality, force_bp);
+			SendRconReply(rcon_connection, rcon_packet->Id, server_not_ready);
+			return;
 		}
 
 		SendRconReply(rcon_connection, rcon_packet->Id, "Successfully gave items");
@@ -331,12 +389,10 @@ void TeleportAllPlayers(RCONClientConnection* rcon_connection, RCONPacket* rcon_
 			return;
 		}
 
-		const auto& player_controllers = ArkApi::GetApiUtils().GetWorld()->PlayerControllerListField();
-		for (TWeakObjectPtr<APlayerController> player_controller : player_controllers)
+		if (!ForEachPlayer([&](AShooterPlayerController* shooter_pc) { shooter_pc->SetPlayerPos(x, y, z); }))
 		{
-			auto shooter_pc = static_cast<AShooterPlayerController*>(player_controller.Get());
-
-			shooter_pc->SetPlayerPos(x, y, z);
+			SendRconReply(rcon_connection, rcon_packet->Id, server_not_ready);
+			return;
 		}
 
 		SendRconReply(rcon_connection, rcon_packet->Id, "Successfully teleported players");
@@ -375,7 +431,14 @@ void KillPlayer(RCONClientConnection* rcon_connection, RCONPacket* rcon_packet, 
 			return;
 		}
 
-		shooter_pc->GetPlayerCharacter()->Suicide();
+		AShooterCharacter* character = shooter_pc->GetPlayerCharacter();
+		if (!character || character->IsDead())
+		{
+			SendRconReply(rcon_connection, rcon_packet->Id, "Player has no living character");
+			return;
+		}
+
+		character->Suicide();
 
 		// Send a reply
 		SendRconReply(rcon_connection, rcon_packet->Id, "Successfully killed player");
@@ -461,31 +524,19 @@ void ListPlayerDinos(RCONClientConnection* rcon_connection, RCONPacket* rcon_pac
 			return;
 		}
 
-		TArray<AActor*> found_actors;
-		UGameplayStatics::GetAllActorsOfClass(reinterpret_cast<UObject*>(ArkApi::GetApiUtils().GetWorld()),
-		                                      APrimalDinoCharacter::GetPrivateStaticClass(), &found_actors);
-
-		const int player_team = shooter_pc->TargetingTeamField();
-
 		FString reply = "";
 
-		for (AActor* actor : found_actors)
-		{
-			APrimalDinoCharacter* dino = static_cast<APrimalDinoCharacter*>(actor);
-			if (!dino)
-				continue;
-
-			const int dino_team = dino->TargetingTeamField();
-			if (dino_team == player_team)
+		if (!ForEachTeamDino(shooter_pc->TargetingTeamField(), [&](APrimalDinoCharacter* dino)
 			{
 				FString dino_name;
 				dino->GetDinoDescriptiveName(&dino_name);
 
-				reply += FString::Format(TEXT("{}, ID1={}, ID2={}\n"), *dino_name, dino->DinoID1Field(),
-				                         dino->DinoID2Field());
-			}
+				reply += FString::Format(TEXT("{}, ID1={}, ID2={}\n"), *dino_name, dino->DinoID1Field(), dino->DinoID2Field());
+			}))
+		{
+			SendRconReply(rcon_connection, rcon_packet->Id, server_not_ready);
+			return;
 		}
-
 
 		SendRconReply(rcon_connection, rcon_packet->Id, reply);
 	}
@@ -517,6 +568,11 @@ void GetTribeIdOfPlayer(RCONClientConnection* rcon_connection, RCONPacket* rcon_
 		}
 
 		AShooterGameMode* game_mode = ArkApi::GetApiUtils().GetShooterGameMode();
+		if (!game_mode)
+		{
+			SendRconReply(rcon_connection, rcon_packet->Id, server_not_ready);
+			return;
+		}
 
 		const unsigned int player_id = game_mode->GetPlayerIDForSteamID(steam_id);
 
@@ -615,7 +671,8 @@ void GetTribeLog(RCONClientConnection* rcon_connection, RCONPacket* rcon_packet,
 		using StructOperation = void (*)(const UScriptStruct*, void*, int);
 		const auto initialize = reinterpret_cast<StructOperation>(GetAddress("UScriptStruct.InitializeScriptStruct"));
 		const auto destroy = reinterpret_cast<StructOperation>(GetAddress("UScriptStruct.DestroyScriptStruct"));
-		if (!game_mode || !initialize || !destroy)
+		if (!game_mode || !HasNativeFunction("UScriptStruct.InitializeScriptStruct") ||
+			!HasNativeFunction("UScriptStruct.DestroyScriptStruct"))
 		{
 			SendRconReply(rcon_connection, rcon_packet->Id, "Tribe data is unavailable on this server build");
 			return;
@@ -708,13 +765,13 @@ void GetDinoPos(RCONClientConnection* rcon_connection, RCONPacket* rcon_packet, 
 
 	if (parsed.IsValidIndex(2))
 	{
-		int dino_id1;
-		int dino_id2;
+		unsigned int dino_id1;
+		unsigned int dino_id2;
 
 		try
 		{
-			dino_id1 = std::stoi(*parsed[1]);
-			dino_id2 = std::stoi(*parsed[2]);
+			dino_id1 = ParseDinoId(parsed[1]);
+			dino_id2 = ParseDinoId(parsed[2]);
 		}
 		catch (const std::exception&)
 		{
@@ -729,7 +786,13 @@ void GetDinoPos(RCONClientConnection* rcon_connection, RCONPacket* rcon_packet, 
 			return;
 		}
 
-		FVector pos = dino->RootComponentField()->RelativeLocationField();
+		auto* root = dino->RootComponentField();
+		if (!root)
+		{
+			SendRconReply(rcon_connection, rcon_packet->Id, "Dino has no position");
+			return;
+		}
+		FVector pos = root->RelativeLocationField();
 
 		FString reply = pos.ToString();
 		rcon_connection->SendMessageW(rcon_packet->Id, 0, &reply);
@@ -749,16 +812,16 @@ void SetDinoPos(RCONClientConnection* rcon_connection, RCONPacket* rcon_packet, 
 
 	if (parsed.IsValidIndex(5))
 	{
-		int dino_id1;
-		int dino_id2;
+		unsigned int dino_id1;
+		unsigned int dino_id2;
 		float x;
 		float y;
 		float z;
 
 		try
 		{
-			dino_id1 = std::stoi(*parsed[1]);
-			dino_id2 = std::stoi(*parsed[2]);
+			dino_id1 = ParseDinoId(parsed[1]);
+			dino_id2 = ParseDinoId(parsed[2]);
 			x = std::stof(*parsed[3]);
 			y = std::stof(*parsed[4]);
 			z = std::stof(*parsed[5]);
@@ -798,13 +861,13 @@ void SetImprintToPlayer(RCONClientConnection* rcon_connection, RCONPacket* rcon_
 
 	if (parsed.IsValidIndex(3))
 	{
-		int dino_id1;
-		int dino_id2;
+		unsigned int dino_id1;
+		unsigned int dino_id2;
 		uint64 steam_id;
 		try
 		{
-			dino_id1 = std::stoi(*parsed[1]);
-			dino_id2 = std::stoi(*parsed[2]);
+			dino_id1 = ParseDinoId(parsed[1]);
+			dino_id2 = ParseDinoId(parsed[2]);
 			steam_id = std::stoull(*parsed[3]);
 		}
 		catch (const std::exception&)
@@ -846,14 +909,14 @@ void SetImprintQuality(RCONClientConnection* rcon_connection, RCONPacket* rcon_p
 
 	if (parsed.IsValidIndex(3))
 	{
-		int dino_id1;
-		int dino_id2;
+		unsigned int dino_id1;
+		unsigned int dino_id2;
 		float quality;
 
 		try
 		{
-			dino_id1 = std::stoi(*parsed[1]);
-			dino_id2 = std::stoi(*parsed[2]);
+			dino_id1 = ParseDinoId(parsed[1]);
+			dino_id2 = ParseDinoId(parsed[2]);
 			quality = std::stof(*parsed[3]);
 		}
 		catch (const std::exception&)
@@ -887,14 +950,14 @@ void AddDinoExperience(RCONClientConnection* rcon_connection, RCONPacket* rcon_p
 
 	if (parsed.IsValidIndex(3))
 	{
-		int dino_id1;
-		int dino_id2;
+		unsigned int dino_id1;
+		unsigned int dino_id2;
 		float how_much;
 
 		try
 		{
-			dino_id1 = std::stoi(*parsed[1]);
-			dino_id2 = std::stoi(*parsed[2]);
+			dino_id1 = ParseDinoId(parsed[1]);
+			dino_id2 = ParseDinoId(parsed[2]);
 			how_much = std::stof(*parsed[3]);
 		}
 		catch (const std::exception&)
@@ -910,7 +973,13 @@ void AddDinoExperience(RCONClientConnection* rcon_connection, RCONPacket* rcon_p
 			return;
 		}
 
-		dino->MyCharacterStatusComponentField()->AddExperience(how_much, false, EXPType::XP_GENERIC);
+		auto* char_status = dino->MyCharacterStatusComponentField();
+		if (!char_status)
+		{
+			SendRconReply(rcon_connection, rcon_packet->Id, "Request has failed");
+			return;
+		}
+		char_status->AddExperience(how_much, false, EXPType::XP_GENERIC);
 
 		SendRconReply(rcon_connection, rcon_packet->Id, "Successfully added experience to dino");
 	}
@@ -929,13 +998,13 @@ void KillDino(RCONClientConnection* rcon_connection, RCONPacket* rcon_packet, UW
 
 	if (parsed.IsValidIndex(2))
 	{
-		int dino_id1;
-		int dino_id2;
+		unsigned int dino_id1;
+		unsigned int dino_id2;
 
 		try
 		{
-			dino_id1 = std::stoi(*parsed[1]);
-			dino_id2 = std::stoi(*parsed[2]);
+			dino_id1 = ParseDinoId(parsed[1]);
+			dino_id2 = ParseDinoId(parsed[2]);
 		}
 		catch (const std::exception&)
 		{
@@ -1010,6 +1079,11 @@ void UnlockEngram(RCONClientConnection* rcon_connection, RCONPacket* rcon_packet
 		}
 
 		UShooterCheatManager* cheat_manager = static_cast<UShooterCheatManager*>(shooter_pc->CheatManagerField());
+		if (!cheat_manager)
+		{
+			SendRconReply(rcon_connection, rcon_packet->Id, "Player has no cheat manager");
+			return;
+		}
 		cheat_manager->UnlockEngram(&blueprint);
 
 		SendRconReply(rcon_connection, rcon_packet->Id, "Successfully unlocked engram");
@@ -1051,6 +1125,11 @@ void ScriptCommand(RCONClientConnection* rcon_connection, RCONPacket* rcon_packe
 		}
 
 		UShooterCheatManager* cheat_manager = static_cast<UShooterCheatManager*>(shooter_pc->CheatManagerField());
+		if (!cheat_manager)
+		{
+			SendRconReply(rcon_connection, rcon_packet->Id, "Player has no cheat manager");
+			return;
+		}
 		cheat_manager->ScriptCommand(&command);
 
 		SendRconReply(rcon_connection, rcon_packet->Id, "Successfully executed");
@@ -1082,26 +1161,17 @@ void FeedDinos(RCONClientConnection* rcon_connection, RCONPacket* rcon_packet, U
 			return;
 		}
 
-		TArray<AActor*> found_actors;
-		UGameplayStatics::GetAllActorsOfClass(reinterpret_cast<UObject*>(ArkApi::GetApiUtils().GetWorld()),
-		                                      APrimalDinoCharacter::GetPrivateStaticClass(), &found_actors);
-
-		for (AActor* actor : found_actors)
-		{
-			APrimalDinoCharacter* dino = static_cast<APrimalDinoCharacter*>(actor);
-			if (!dino)
-				continue;
-
-			const int dino_team = dino->TargetingTeamField();
-			if (dino_team == team_id)
+		if (!ForEachTeamDino(team_id, [](APrimalDinoCharacter* dino)
 			{
-				UPrimalCharacterStatusComponent* char_status = dino->MyCharacterStatusComponentField();
-
-				const float max_food = char_status->MaxStatusValuesField()()[4];
-				float* food = char_status->CurrentStatusValuesField()() + 4;
-
-				*food = max_food;
-			}
+				if (UPrimalCharacterStatusComponent* char_status = dino->MyCharacterStatusComponentField())
+				{
+					constexpr int food = EPrimalCharacterStatusValue::Food;
+					char_status->CurrentStatusValuesField()()[food] = char_status->MaxStatusValuesField()()[food];
+				}
+			}))
+		{
+			SendRconReply(rcon_connection, rcon_packet->Id, server_not_ready);
+			return;
 		}
 
 		SendRconReply(rcon_connection, rcon_packet->Id, "Successfully executed");
@@ -1121,21 +1191,28 @@ void DinoColor(RCONClientConnection* rcon_connection, RCONPacket* rcon_packet, U
 
 	if (parsed.IsValidIndex(4))
 	{
-		int dino_id1;
-		int dino_id2;
+		unsigned int dino_id1;
+		unsigned int dino_id2;
 		int region;
 		int color;
 
 		try
 		{
-			dino_id1 = std::stoi(*parsed[1]);
-			dino_id2 = std::stoi(*parsed[2]);
+			dino_id1 = ParseDinoId(parsed[1]);
+			dino_id2 = ParseDinoId(parsed[2]);
 			region = std::stoi(*parsed[3]);
 			color = std::stoi(*parsed[4]);
 		}
 		catch (const std::exception&)
 		{
 			SendRconReply(rcon_connection, rcon_packet->Id, "Request has failed");
+			return;
+		}
+
+		// A dino has six color regions.
+		if (region < 0 || region > 5)
+		{
+			SendRconReply(rcon_connection, rcon_packet->Id, "Color region must be 0 to 5");
 			return;
 		}
 
@@ -1147,13 +1224,16 @@ void DinoColor(RCONClientConnection* rcon_connection, RCONPacket* rcon_packet, U
 		}
 
 		UFunction* func = dino->FindFunctionChecked(FName("ForceUpdateColorSets", EFindName::FNAME_Find));
-		int args[] = {region, color};
-		if (func)
+		if (!func)
 		{
-			dino->ProcessEvent(func, args);
-
-			SendRconReply(rcon_connection, rcon_packet->Id, "Successfully executed");
+			SendRconReply(rcon_connection, rcon_packet->Id, "Request has failed");
+			return;
 		}
+
+		int args[] = {region, color};
+		dino->ProcessEvent(func, args);
+
+		SendRconReply(rcon_connection, rcon_packet->Id, "Successfully executed");
 	}
 	else
 	{
@@ -1196,50 +1276,25 @@ namespace
 		{"DinoColor", &DinoColor},
 	};
 
-	size_t registered_count = 0;
-
-	void Unload()
-	{
-		if (registered_count == 0)
-			return;
-
-		auto& commands = ArkApi::GetCommands();
-		while (registered_count != 0)
-		{
-			commands.RemoveRconCommand(rcon_commands[registered_count - 1].name);
-			--registered_count;
-		}
-	}
-
-	void Load()
-	{
-		if (registered_count != 0)
-			return;
-
-		Log::Get().Init("ExtendedRcon");
-		auto& commands = ArkApi::GetCommands();
-		try
-		{
-			for (const auto& command : rcon_commands)
-			{
-				commands.AddRconCommand(command.name, command.handler);
-				++registered_count;
-			}
-		}
-		catch (...)
-		{
-			Unload();
-			throw;
-		}
-	}
+	std::vector<PluginGuards::Registration> registrations;
 }
 
 extern "C" __declspec(dllexport) void Plugin_Init()
 {
-	Load();
+	if (!registrations.empty())
+		return;
+
+	Log::Get().Init("ExtendedRcon");
+
+	std::vector<PluginGuards::Registration> next;
+	next.reserve(std::size(rcon_commands));
+	for (const auto& command : rcon_commands)
+		next.push_back(PluginGuards::RconCommand(command.name, command.handler));
+	registrations = std::move(next);
 }
 
 extern "C" __declspec(dllexport) void Plugin_Unload()
 {
-	Unload();
+	registrations.clear();
+	registrations.shrink_to_fit();
 }

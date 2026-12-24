@@ -1,37 +1,64 @@
 #include "Helper.h"
 
+#include "PluginGuards.h"
+
 namespace
 {
 	using Clock = std::chrono::steady_clock;
 
-	struct InputLock
+	// Blocks a character's movement for as long as it exists.
+	class InputLock
 	{
-		TWeakObjectPtr<APrimalCharacter> actor;
-		bool was_movement_blocked = false;
-		bool was_jump_blocked = false;
-		bool active = false;
+	public:
+		InputLock() = default;
 
-		void Acquire(APrimalCharacter* character)
+		explicit InputLock(APrimalCharacter* character)
 		{
 			if (!character)
 				return;
 
-			actor = GetWeakReference(character);
-			was_movement_blocked = character->bPreventMovement()();
-			was_jump_blocked = character->bPreventJump()();
+			actor_ = GetWeakReference(character);
+			was_movement_blocked_ = character->bPreventMovement()();
+			was_jump_blocked_ = character->bPreventJump()();
+			active_ = true;
 			character->bPreventMovement() = true;
 			character->bPreventJump() = true;
-			active = true;
 		}
 
-		void Release()
+		InputLock(InputLock&& other) noexcept
+			: actor_(other.actor_), was_movement_blocked_(other.was_movement_blocked_),
+			  was_jump_blocked_(other.was_jump_blocked_), active_(std::exchange(other.active_, false))
 		{
-			if (auto* character = actor.Get())
-			{
-				character->bPreventMovement() = was_movement_blocked;
-				character->bPreventJump() = was_jump_blocked;
-			}
 		}
+
+		InputLock(const InputLock&) = delete;
+		InputLock& operator=(const InputLock&) = delete;
+		InputLock& operator=(InputLock&&) = delete;
+
+		~InputLock() { Release(); }
+
+		void Release() noexcept
+		{
+			if (!std::exchange(active_, false))
+				return;
+			PluginGuards::Guarded("ArkHomes could not give a player control back", [this]
+			{
+				if (auto* character = actor_.Get())
+				{
+					character->bPreventMovement() = was_movement_blocked_;
+					character->bPreventJump() = was_jump_blocked_;
+				}
+			}, [] {});
+		}
+
+		[[nodiscard]] bool Active() const { return active_; }
+		APrimalCharacter* Character() { return actor_.Get(); }
+
+	private:
+		TWeakObjectPtr<APrimalCharacter> actor_;
+		bool was_movement_blocked_ = false;
+		bool was_jump_blocked_ = false;
+		bool active_ = false;
 	};
 
 	struct PendingTeleport
@@ -55,12 +82,12 @@ namespace
 		if (!player || ArkApi::GetApiUtils().FindPlayerFromSteamId(steam_id) != player)
 			return false;
 
-		auto* pawn = request.pawn.actor.Get();
+		auto* pawn = request.pawn.Character();
 		if (!pawn || player->GetPlayerCharacter() != pawn || pawn->IsDead())
 			return false;
 
 		auto* mount = ArkApi::IApiUtils::GetRidingDino(player);
-		return request.mount.active ? (mount && mount == request.mount.actor.Get()) : mount == nullptr;
+		return request.mount.Active() ? (mount && mount == request.mount.Character()) : mount == nullptr;
 	}
 
 	template <typename Function>
@@ -90,18 +117,13 @@ namespace Helper
 		if (!steam_id || !pawn || pawn->IsDead())
 			return false;
 
-		auto [entry, inserted] = pending.try_emplace(steam_id);
-		if (!inserted)
+		if (pending.contains(steam_id))
 			return false;
 
-		auto& request = entry->second;
-		request.player = GetWeakReference(player);
-		request.pawn.Acquire(pawn);
-		request.mount.Acquire(ArkApi::IApiUtils::GetRidingDino(player));
-		request.destination = destination;
-		request.due = Clock::now() + std::chrono::seconds(delay_seconds);
-		request.price = price;
-		request.complete = complete;
+		// Built completely before it's stored, so a failure on the way leaves nothing behind.
+		pending.emplace(steam_id, PendingTeleport{GetWeakReference(player), InputLock(pawn),
+			InputLock(ArkApi::IApiUtils::GetRidingDino(player)), destination,
+			Clock::now() + std::chrono::seconds(delay_seconds), price, complete});
 		return true;
 	}
 
@@ -158,6 +180,10 @@ namespace Helper
 			catch (const std::exception& error)
 			{
 				Log::GetLog()->error("ArkHomes teleport did not complete: {}", error.what());
+			}
+			catch (...)
+			{
+				Log::GetLog()->error("ArkHomes teleport did not complete: unknown exception");
 			}
 		}
 	}

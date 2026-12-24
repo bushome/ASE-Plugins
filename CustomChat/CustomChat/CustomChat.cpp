@@ -1,12 +1,12 @@
-#include <algorithm>
 #include <cmath>
 #include <fstream>
-#include <list>
 #include <map>
+#include <memory>
 
 #include <API/ARK/Ark.h>
 #include <API/UE/Math/ColorList.h>
 
+#include "PluginGuards.h"
 #include "json.hpp"
 
 #pragma comment(lib, "ArkApi.lib")
@@ -33,9 +33,16 @@ namespace
 
 	// AseApi compares command names case-insensitively, as does FString ordering.
 	using Replies = std::map<FString, Reply>;
-	Replies active_replies;
-	std::list<FString> registered_commands;
-	bool reload_registered = false;
+	using ChatCommands = std::map<FString, PluginGuards::Registration>;
+
+	struct PluginState
+	{
+		Replies replies;
+		ChatCommands chat_commands;
+		PluginGuards::Registration reload_command;
+	};
+
+	std::unique_ptr<PluginState> state;
 
 	FLinearColor ReadColor(const nlohmann::json& entry)
 	{
@@ -128,69 +135,32 @@ namespace
 		}
 	}
 
-	void RegisterChatCommand(const FString& name)
+	PluginGuards::Registration RegisterChatCommand(const FString& name)
 	{
-		ArkApi::GetCommands().AddChatCommand(name, [name](AShooterPlayerController* player, FString*, EChatSendMode::Type)
+		return PluginGuards::ChatCommand(name, [name](AShooterPlayerController* player, FString*, EChatSendMode::Type)
 		{
-			const auto reply = active_replies.find(name);
-			if (reply != active_replies.end())
+			if (!state)
+				return;
+			const auto reply = state->replies.find(name);
+			if (reply != state->replies.end())
 				SendReply(player, reply->second);
 		});
 	}
 
-	void RemoveObsoleteCommands(std::list<FString>& names, const Replies& keep)
+	void ApplyReplies(PluginState& target, Replies candidate)
 	{
-		auto& commands = ArkApi::GetCommands();
-		for (auto name = names.begin(); name != names.end();)
-		{
-			if (keep.find(*name) != keep.end())
-			{
-				++name;
-				continue;
-			}
-
-			try
-			{
-				commands.RemoveChatCommand(*name);
-				name = names.erase(name);
-			}
-			catch (const std::exception& error)
-			{
-				Log::GetLog()->error("CustomChat command cleanup failed: {}", error.what());
-				++name;
-			}
-		}
-	}
-
-	void ApplyReplies(Replies candidate)
-	{
-		std::list<FString> to_register;
+		// If a registration fails, this map takes the ones already made back out and the old replies stay in use.
+		ChatCommands added;
 		for (const auto& [name, reply] : candidate)
 		{
-			if (std::find(registered_commands.begin(), registered_commands.end(), name) == registered_commands.end())
-				to_register.push_back(name);
+			if (!target.chat_commands.contains(name))
+				added.emplace(name, RegisterChatCommand(name));
 		}
 
-		// Moving nodes after registration keeps successful registrations tracked without another allocation.
-		std::list<FString> added;
-		try
-		{
-			while (!to_register.empty())
-			{
-				RegisterChatCommand(to_register.front());
-				added.splice(added.end(), to_register, to_register.begin());
-			}
-		}
-		catch (...)
-		{
-			RemoveObsoleteCommands(added, active_replies);
-			registered_commands.splice(registered_commands.end(), added);
-			throw;
-		}
-
-		registered_commands.splice(registered_commands.end(), added);
-		active_replies.swap(candidate);
-		RemoveObsoleteCommands(registered_commands, active_replies);
+		// Nothing below can fail: nodes are moved, not copied.
+		target.chat_commands.merge(added);
+		target.replies.swap(candidate);
+		std::erase_if(target.chat_commands, [&target](const auto& command) { return !target.replies.contains(command.first); });
 	}
 
 	void ReloadConfig(APlayerController* controller, FString*, bool)
@@ -198,7 +168,9 @@ namespace
 		auto* player = static_cast<AShooterPlayerController*>(controller);
 		try
 		{
-			ApplyReplies(ReadConfig());
+			if (!state)
+				return;
+			ApplyReplies(*state, ReadConfig());
 			ArkApi::GetApiUtils().SendServerMessage(player, FColorList::Green, "Reloaded config");
 		}
 		catch (const std::exception& error)
@@ -207,39 +179,21 @@ namespace
 			ArkApi::GetApiUtils().SendServerMessage(player, FColorList::Red, "Failed to reload config");
 		}
 	}
-
-	void Unload()
-	{
-		if (reload_registered)
-		{
-			ArkApi::GetCommands().RemoveConsoleCommand(ReloadCommand);
-			reload_registered = false;
-		}
-		active_replies.clear();
-		RemoveObsoleteCommands(registered_commands, active_replies);
-	}
 }
 
 extern "C" __declspec(dllexport) void Plugin_Init()
 {
-	if (reload_registered)
+	if (state)
 		return;
 
 	Log::Get().Init("CustomChat");
-	try
-	{
-		ApplyReplies(ReadConfig());
-		ArkApi::GetCommands().AddConsoleCommand(ReloadCommand, &ReloadConfig);
-		reload_registered = true;
-	}
-	catch (...)
-	{
-		Unload();
-		throw;
-	}
+	auto next = std::make_unique<PluginState>();
+	ApplyReplies(*next, ReadConfig());
+	next->reload_command = PluginGuards::ConsoleCommand(ReloadCommand, &ReloadConfig);
+	state = std::move(next);
 }
 
 extern "C" __declspec(dllexport) void Plugin_Unload()
 {
-	Unload();
+	state.reset();
 }

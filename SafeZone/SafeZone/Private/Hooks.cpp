@@ -2,9 +2,12 @@
 
 #include "SafeZoneManager.h"
 #include "SafeZones.h"
+#include "PluginGuards.h"
 #include "SzTools.h"
 
 #include <limits>
+#include <optional>
+#include <vector>
 
 
 namespace SafeZones::Hooks
@@ -35,22 +38,65 @@ namespace SafeZones::Hooks
 
 	namespace
 	{
-		struct ScopedTribeWar
-		{
-			SafeZone& zone;
-			const int first;
-			const int second;
+		// No exception may leave a hook: it would end the server. Every hook below runs the plugin's own part through
+		// Guarded, which logs the error, and calls the game's function outside it. If a check fails with an error,
+		// the game's own rules apply.
+		using PluginGuards::Guarded;
 
-			ScopedTribeWar(SafeZone& zone, int first, int second) : zone(zone), first(first), second(second)
+		class ScopedTribeWar
+		{
+		public:
+			ScopedTribeWar(std::shared_ptr<SafeZone> zone, int first, int second)
+				: zone_(std::move(zone)), first_(first), second_(second)
 			{
-				zone.AddTribesPairForTribeWarCheck(first, second);
+				zone_->AddTribesPairForTribeWarCheck(first_, second_);
 			}
 
 			~ScopedTribeWar()
 			{
-				zone.RemoveTribesFromTribeWarPair(first, second);
+				Guarded("SafeZone tribe war cleanup", [this] { zone_->RemoveTribesFromTribeWarPair(first_, second_); }, [] {});
 			}
+
+			ScopedTribeWar(const ScopedTribeWar&) = delete;
+			ScopedTribeWar& operator=(const ScopedTribeWar&) = delete;
+
+		private:
+			std::shared_ptr<SafeZone> zone_;
+			const int first_;
+			const int second_;
 		};
+
+		bool IsProtected(AActor* actor, int type, AActor* caused_by = nullptr)
+		{
+			return Guarded("SafeZone protection check",
+				[&] { return SafeZoneManager::Get().CheckActorAction(actor, type, caused_by); }, [] { return false; });
+		}
+
+		// Lets tribes fight in a PvP zone on a PvE server, for the length of one damage call.
+		void AllowTribeWar(std::optional<ScopedTribeWar>& war, AActor* target, AActor* causer)
+		{
+			if (!target || !causer || !SafeZoneManager::ShouldDoTribeWarCheck())
+				return;
+
+			const int target_team = target->TargetingTeamField();
+			const int causer_team = causer->TargetingTeamField();
+			auto* root = target->RootComponentField();
+			auto zone = root ? SafeZoneManager::Get().GetNearestZone(root->RelativeLocationField()) : nullptr;
+			if (zone
+				&& !zone->prevent_pvp
+				&& zone->IsOverlappingActor(target)
+				&& target_team > 50000
+				&& causer_team > 50000)
+				war.emplace(std::move(zone), target_team, causer_team);
+		}
+
+		FString SpawnRegionName(int index)
+		{
+			auto* world = ArkApi::GetApiUtils().GetWorld();
+			auto* game_data = world ? UPrimalGameData::BPGetGameData() : nullptr;
+			auto* regions = game_data ? game_data->GetPlayerSpawnRegions(world) : nullptr;
+			return regions && regions->IsValidIndex(index) ? (*regions)[index] : FString();
+		}
 	}
 
 	void Hook_AShooterGameMode_InitGame(AShooterGameMode* a_shooter_game_mode, FString* map_name, FString* options,
@@ -58,13 +104,16 @@ namespace SafeZones::Hooks
 	{
 		AShooterGameMode_InitGame_original(a_shooter_game_mode, map_name, options, error_message);
 
-		SafeZones::Tools::Timer::Get().DelayExec(
-			[]()
-			{
-				SafeZoneManager::Get().ClearAllTriggerSpheres();
-				SafeZoneManager::Get().ReloadConfiguredZones();
-			},
-			1);
+		Guarded("SafeZone map start", []
+		{
+			Tools::Timer::Get().DelayExec(
+				[]()
+				{
+					SafeZoneManager::Get().ClearAllTriggerSpheres();
+					SafeZoneManager::Get().ReloadConfiguredZones();
+				},
+				1);
+		}, [] {});
 	}
 
 	int Hook_APrimalStructure_IsAllowedToBuild(APrimalStructure* _this, APlayerController* PC, FVector AtLocation,
@@ -74,7 +123,8 @@ namespace SafeZones::Hooks
 	{
 		if (bFinalPlacement 
 			&& PC 
-			&& !SafeZoneManager::Get().CanBuild(PC, AtLocation, true))
+			&& !Guarded("SafeZone building check", [&] { return SafeZoneManager::Get().CanBuild(PC, AtLocation, true); },
+				[] { return true; }))
 			return 0;
 
 		return APrimalStructure_IsAllowedToBuild_original(_this, PC, AtLocation, AtRotation, OutPlacementData,
@@ -84,119 +134,93 @@ namespace SafeZones::Hooks
 	float Hook_APrimalCharacter_TakeDamage(APrimalCharacter* _this, float Damage, const FDamageEvent& DamageEvent,
 	                                       AController* EventInstigator, AActor* DamageCauser)
 	{
-		if (_this
-			&& !_this->IsDead())
+		bool blocked = false;
+		std::optional<ScopedTribeWar> temporary_war;
+		Guarded("SafeZone character damage", [&]
 		{
-			if (SafeZoneManager::Get().CheckActorAction(_this, 1, DamageCauser))
-				return 0.f;
-
+			if (!_this || _this->IsDead())
+				return;
+			blocked = SafeZoneManager::Get().CheckActorAction(_this, 1, DamageCauser);
+			if (blocked)
+				return;
 			Damage *= SafeZoneManager::Get().GetDamageMultiplier(_this, false);
+			AllowTribeWar(temporary_war, _this, DamageCauser);
+		}, [] {});
 
-			if (DamageCauser && SafeZoneManager::ShouldDoTribeWarCheck())
-			{
-				const int thisTeamId = _this->TargetingTeamField();
-				const int thatTeamId = DamageCauser->TargetingTeamField();
-
-				auto* root = _this->RootComponentField();
-				auto nearestZone = root ? SafeZoneManager::Get().GetNearestZone(root->RelativeLocationField()) : nullptr;
-
-				if (nearestZone
-					&& !nearestZone->prevent_pvp
-					&& nearestZone->IsOverlappingActor(_this)
-					&& thisTeamId > 50000
-					&& thatTeamId > 50000)
-				{
-					const ScopedTribeWar temporary_war(*nearestZone, thisTeamId, thatTeamId);
-					return APrimalCharacter_TakeDamage_original(_this, Damage, DamageEvent, EventInstigator, DamageCauser);
-				}
-			}
-		}
+		if (blocked)
+			return 0.f;
 		return APrimalCharacter_TakeDamage_original(_this, Damage, DamageEvent, EventInstigator, DamageCauser);
 	}
 
 	float Hook_APrimalStructure_TakeDamage(APrimalStructure* _this, float Damage, const FDamageEvent& DamageEvent,
 		AController* EventInstigator, AActor* DamageCauser)
 	{
-		if (SafeZoneManager::Get().CheckActorAction(_this, 2, DamageCauser))
-			return 0.f;
-
-		Damage *= SafeZoneManager::Get().GetDamageMultiplier(_this, true);
-
-		if (SafeZoneManager::ShouldDoTribeWarCheck()
-			&& _this
-			&& DamageCauser)
+		bool blocked = false;
+		std::optional<ScopedTribeWar> temporary_war;
+		Guarded("SafeZone structure damage", [&]
 		{
-			const int thisTeamId = _this->TargetingTeamField();
-			const int thatTeamId = DamageCauser->TargetingTeamField();
+			blocked = SafeZoneManager::Get().CheckActorAction(_this, 2, DamageCauser);
+			if (blocked)
+				return;
+			Damage *= SafeZoneManager::Get().GetDamageMultiplier(_this, true);
+			AllowTribeWar(temporary_war, _this, DamageCauser);
+		}, [] {});
 
-			auto* root = _this->RootComponentField();
-			auto nearestZone = root ? SafeZoneManager::Get().GetNearestZone(root->RelativeLocationField()) : nullptr;
-
-			if (nearestZone
-				&& !nearestZone->prevent_pvp
-				&& nearestZone->IsOverlappingActor(_this)
-				&& thisTeamId > 50000
-				&& thatTeamId > 50000)
-			{
-				const ScopedTribeWar temporary_war(*nearestZone, thisTeamId, thatTeamId);
-				return APrimalStructure_TakeDamage_original(_this, Damage, DamageEvent, EventInstigator, DamageCauser);
-			}
-		}
-
+		if (blocked)
+			return 0.f;
 		return APrimalStructure_TakeDamage_original(_this, Damage, DamageEvent, EventInstigator, DamageCauser);
 	}
 
 	bool Hook_APrimalDinoCharacter_CanCarryCharacter(APrimalDinoCharacter* _this, APrimalCharacter* CanCarryPawn)
 	{
-		return SafeZoneManager::Get().CheckActorAction(CanCarryPawn, 1, _this)
+		return IsProtected(CanCarryPawn, 1, _this)
 			       ? false
 			       : APrimalDinoCharacter_CanCarryCharacter_original(_this, CanCarryPawn);
 	}
 
 	bool  Hook_APrimalCharacter_CanBeCarried(APrimalCharacter* _this, APrimalCharacter* ByCarrier)
 	{
-		return SafeZoneManager::Get().CheckActorAction(_this, 1, ByCarrier) 
+		return IsProtected(_this, 1, ByCarrier) 
 			? false 
 			: APrimalCharacter_CanBeCarried_original(_this, ByCarrier);
 	}
 
 	bool  Hook_AShooterCharacter_CanDragCharacter(AShooterCharacter* _this, APrimalCharacter* Character)
 	{
-		return SafeZoneManager::Get().CheckActorAction(Character, 1, _this)
+		return IsProtected(Character, 1, _this)
 			? false
 			: AShooterCharacter_CanDragCharacter_original(_this, Character);
 	}
 
 	bool  Hook_AShooterCharacter_AllowGrappling_Implementation(AShooterCharacter* _this)
 	{
-		return SafeZoneManager::Get().CheckActorAction(_this, 1)
+		return IsProtected(_this, 1)
 			? false
 			: AShooterCharacter_AllowGrappling_Implementation_original(_this);
 	}
 
 	bool Hook_APrimalBuff_Grappled_CanPullChar_Implementation(APrimalBuff_Grappled* _this, APrimalCharacter* ForChar, const bool bForStart)
 	{
-		return SafeZoneManager::Get().CheckActorAction(ForChar, 1, _this->OwnerField())
+		return IsProtected(ForChar, 1, _this->OwnerField())
 			? false
 			: APrimalBuff_Grappled_CanPullChar_Implementation_original(_this, ForChar, bForStart);
 	}
 
 	void Hook_AShooterProjectile_OnImpact(AShooterProjectile* _this, FHitResult* HitResult, bool bFromReplication)
 	{
-		if (_this
-			&& HitResult
-			&& _this->IsA(APrimalProjectileGrapplingHook::GetPrivateStaticClass()))
+		const bool blocked = Guarded("SafeZone grappling hook", [&]
 		{
+			if (!_this || !HitResult || !_this->IsA(APrimalProjectileGrapplingHook::GetPrivateStaticClass()))
+				return false;
 			AActor* hitActor = HitResult->GetActor();
-			if (hitActor
-				&& hitActor->IsA(APrimalCharacter::GetPrivateStaticClass()))
-			{
-				if (SafeZoneManager::Get().CheckActorAction(hitActor, 1, _this->DamageCauserField()))
-				{
-					_this->Destroy(false, false);
-					return;
-				}
-			}
+			return hitActor && hitActor->IsA(APrimalCharacter::GetPrivateStaticClass()) &&
+				SafeZoneManager::Get().CheckActorAction(hitActor, 1, _this->DamageCauserField());
+		}, [] { return false; });
+
+		if (blocked)
+		{
+			_this->Destroy(false, false);
+			return;
 		}
 		AShooterProjectile_OnImpact_original(_this, HitResult, bFromReplication);
 	}
@@ -219,8 +243,11 @@ namespace SafeZones::Hooks
 		{
 			auto spawn_points = config.value("OverrideSpawnPoint", nlohmann::json::object());
 
+			auto* game_mode = ArkApi::GetApiUtils().GetShooterGameMode();
+			if (!game_mode)
+				return;
 			FString map_name("");
-			ArkApi::GetApiUtils().GetShooterGameMode()->GetMapName(&map_name);
+			game_mode->GetMapName(&map_name);
 
 			auto map_spawn_points = spawn_points.value(map_name.ToString(), nlohmann::json::object());
 
@@ -252,52 +279,40 @@ namespace SafeZones::Hooks
 	{
 		AShooterPlayerController_ServerRequestRespawnAtPoint_Impl_original(_this, spawnPointID, spawnRegionIndex);
 
-		if (_this
-			&& spawnPointID < 0)
+		Guarded("SafeZone respawn", [&]
 		{
-			TArray<FString>* spawnLocations = UPrimalGameData::BPGetGameData()->GetPlayerSpawnRegions(ArkApi::GetApiUtils().GetWorld());
-
-			if (spawnLocations
-				&& spawnLocations->IsValidIndex(spawnRegionIndex))
-			{
-				const FString str = (*spawnLocations)[spawnRegionIndex];
-
-				TeleportPlayer(_this, str);
-			}
-		}
+			if (!_this || spawnPointID >= 0)
+				return;
+			const FString region = SpawnRegionName(spawnRegionIndex);
+			if (!region.IsEmpty())
+				TeleportPlayer(_this, region);
+		}, [] {});
 	}
 
 	void Hook_AActor_ReceiveActorBeginOverlap(AActor* _this, AActor* OtherActor)
 	{
-		if (_this)
+		Guarded("SafeZone zone entered", [&]
 		{
-			auto safe_zone = SafeZoneManager::Get().CheckActorOverlap(_this);
-
-			if (safe_zone)
-			{
+			if (const auto safe_zone = SafeZoneManager::Get().CheckActorOverlap(_this))
 				safe_zone->OnEnterSafeZone(OtherActor);
-			}
-		}
+		}, [] {});
 		AActor_ReceiveActorBeginOverlap_original(_this, OtherActor);
 	}
 
 	void Hook_AActor_ReceiveActorEndOverlap(AActor* _this, AActor* OtherActor)
 	{
-		if (_this)
+		Guarded("SafeZone zone left", [&]
 		{
-			auto safe_zone = SafeZoneManager::Get().CheckActorOverlap(_this);
-
-			if (safe_zone)
-			{
+			if (const auto safe_zone = SafeZoneManager::Get().CheckActorOverlap(_this))
 				safe_zone->OnLeaveSafeZone(OtherActor);
-			}
-		}
+		}, [] {});
 		AActor_ReceiveActorEndOverlap_original(_this, OtherActor);
 	}
 
 	bool  Hook_AShooterGameMode_IsTribeWar(AShooterGameMode* _this, int TribeID1, int TribeID2)
 	{
-		if (SafeZoneManager::Get().CheckIfTribesAreInTribeWar(TribeID1, TribeID2))
+		if (Guarded("SafeZone tribe war check",
+			[&] { return SafeZoneManager::Get().CheckIfTribesAreInTribeWar(TribeID1, TribeID2); }, [] { return false; }))
 			return true;
 
 		return AShooterGameMode_IsTribeWar_original(_this, TribeID1, TribeID2);
@@ -307,53 +322,47 @@ namespace SafeZones::Hooks
 	{
 		AShooterGameMode_StartNewShooterPlayer_original(_this, NewPlayer, bForceCreateNewPlayerData, bIsFromLogin, charConfig, ArkPlayerData);
 
-		int spawnReg = -1;
-
-		if (NewPlayer
-			&& charConfig
-			&& !bIsFromLogin)
+		Guarded("SafeZone new player", [&]
 		{
-			spawnReg = charConfig->PlayerSpawnRegionIndex;
+			if (!NewPlayer || !charConfig || bIsFromLogin)
+				return;
 			Tools::Timer::Get().DelayExec(
 				[](TWeakObjectPtr<AShooterPlayerController> PC, const int spawnRegion)
 				{
-					if (PC)
-					{
-						UPrimalGameData* pgd = UPrimalGameData::BPGetGameData();
-						TArray<FString>* spawns = pgd->GetPlayerSpawnRegions(ArkApi::GetApiUtils().GetWorld());
-						if (spawns
-							&& spawns->IsValidIndex(spawnRegion))
-						{
-							TeleportPlayer(PC, (*spawns)[spawnRegion]);
-						}
-					}
+					if (!PC)
+						return;
+					const FString region = SpawnRegionName(spawnRegion);
+					if (!region.IsEmpty())
+						TeleportPlayer(PC, region);
 				},
-				0, GetWeakReference(static_cast<AShooterPlayerController*>(NewPlayer)), spawnReg);
-		}
+				0, GetWeakReference(static_cast<AShooterPlayerController*>(NewPlayer)), charConfig->PlayerSpawnRegionIndex);
+		}, [] {});
 	}
 
 	void Hook_APrimalDinoCharacter_BeginPlay(APrimalDinoCharacter* _this)
 	{
 		APrimalDinoCharacter_BeginPlay_original(_this);
 
-		Tools::Timer::Get().DelayExec(
-			std::bind([](TWeakObjectPtr<APrimalDinoCharacter> _this)
-			{
-				if (_this
-					&& !_this->IsDead()
-					&& !_this->BPIsTamed())
+		Guarded("SafeZone dino spawn", [&]
+		{
+			Tools::Timer::Get().DelayExec(
+				[](TWeakObjectPtr<APrimalDinoCharacter> weak_dino)
 				{
-					for (auto& safe_zone : SafeZoneManager::Get().GetAllSafeZones())
+					auto* dino = weak_dino.Get();
+					if (!dino || dino->IsDead() || dino->BPIsTamed())
+						return;
+
+					for (const auto& safe_zone : SafeZoneManager::Get().GetAllSafeZones())
 					{
-						if (safe_zone->IsOverlappingActor(_this))
+						if (safe_zone->IsOverlappingActor(dino))
 						{
-							safe_zone->OnEnterSafeZone(_this);
+							const auto entered = safe_zone; // keeps the zone alive if entering it changes the list
+							entered->OnEnterSafeZone(dino);
 							break;
 						}
 					}
-				}
-
-			}, GetWeakReference(_this)), 2);
+				}, 2, GetWeakReference(_this));
+		}, [] {});
 	}
 
 	namespace
@@ -380,27 +389,25 @@ namespace SafeZones::Hooks
 		}
 	}
 
+	namespace
+	{
+		std::vector<PluginGuards::HookGuard> installed_hooks;
+	}
+
 	void InitHooks()
 	{
-		auto& hooks = ArkApi::GetHooks();
-		ForEachHook([&](const char* name, auto detour, auto& original)
+		// If one can't be installed, this vector takes the others out again.
+		std::vector<PluginGuards::HookGuard> next;
+		next.reserve(16);
+		ForEachHook([&next](const char* name, auto detour, auto& original)
 		{
-			if (!original && !hooks.SetHook(name, detour, &original))
-				throw std::runtime_error(std::string("SafeZone could not install hook ") + name);
+			next.emplace_back(name, detour, &original);
 		});
+		installed_hooks = std::move(next);
 	}
 
 	void RemoveHooks()
 	{
-		auto& hooks = ArkApi::GetHooks();
-		ForEachHook([&](const char* name, auto detour, auto& original)
-		{
-			if (!original)
-				return;
-			if (hooks.DisableHook(name, detour))
-				original = nullptr;
-			else
-				Log::GetLog()->error("SafeZone could not remove hook {}", name);
-		});
+		installed_hooks.clear();
 	}
 }

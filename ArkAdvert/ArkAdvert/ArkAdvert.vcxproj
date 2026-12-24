@@ -45,7 +45,7 @@
   <PropertyGroup Label="UserMacros" />
   <PropertyGroup>
     <LibraryPath>$(ProjectDir)..\..\..\ARK-Server-API\out_lib;$(LibraryPath)</LibraryPath>
-    <IncludePath>$(ProjectDir)..\..\..\ARK-Server-API\version\Core\Public;$(IncludePath)</IncludePath>
+    <IncludePath>$(ProjectDir)..\..\Common;$(ProjectDir)..\..\..\ARK-Server-API\version\Core\Public;$(IncludePath)</IncludePath>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
@@ -93,6 +93,9 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="ArkAdvert.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\..\Common\PluginGuards.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

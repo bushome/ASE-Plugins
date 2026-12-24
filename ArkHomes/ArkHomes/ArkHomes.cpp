@@ -2,6 +2,7 @@
 
 #include "Helper.h"
 #include "HomeSystem.h"
+#include "PluginGuards.h"
 #include "Teleport.h"
 
 #include <atomic>
@@ -16,8 +17,18 @@ namespace
 {
 	// Read on the game thread and replaced by reload; std::atomic<std::shared_ptr> (C++20) makes each swap atomic.
 	std::atomic<std::shared_ptr<const nlohmann::json>> active_config;
-	bool timer_registered = false;
-	bool reload_registered = false;
+
+	// Opened in Plugin_Init and closed in Plugin_Unload, not when the DLL is freed.
+	std::unique_ptr<SQLite::Database> database;
+
+	struct Registrations
+	{
+		PluginGuards::Registration reload_console;
+		PluginGuards::Registration reload_rcon;
+		PluginGuards::Registration timer;
+	};
+
+	std::unique_ptr<Registrations> registrations;
 
 	void ReadConfig()
 	{
@@ -123,9 +134,9 @@ namespace ArkHome
 {
 	SQLite::Database& GetDB()
 	{
-		static SQLite::Database db(ArkApi::Tools::GetCurrentDir() + "/ArkApi/Plugins/ArkHomes/ArkHomes.db",
-			SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE);
-		return db;
+		if (!database)
+			throw std::runtime_error("The ArkHomes database is not open");
+		return *database;
 	}
 
 	std::shared_ptr<const nlohmann::json> Settings()
@@ -179,36 +190,36 @@ namespace ArkHome
 	}
 }
 
+namespace
+{
+	void Stop()
+	{
+		registrations.reset();
+		Helper::CancelAllTeleports();
+		Teleport::Unload();
+		HomeSystem::Unload();
+		database.reset();
+		active_config.store(nullptr);
+	}
+}
+
 extern "C" __declspec(dllexport) void Plugin_Unload()
 {
-	auto& commands = ArkApi::GetCommands();
-	if (timer_registered)
-	{
-		commands.RemoveOnTimerCallback("ArkHomes.Teleports");
-		timer_registered = false;
-	}
-	Helper::CancelAllTeleports();
-	Teleport::Unload();
-	HomeSystem::Unload();
-	if (reload_registered)
-	{
-		commands.RemoveConsoleCommand("ArkHome.Reload");
-		commands.RemoveRconCommand("ArkHome.Reload");
-		reload_registered = false;
-	}
-	active_config.store(nullptr);
+	Stop();
 }
 
 extern "C" __declspec(dllexport) void Plugin_Init()
 {
-	if (timer_registered)
+	if (registrations)
 		return;
 
 	Log::Get().Init("ArkHomes");
 	try
 	{
 		ReadConfig();
-		ArkHome::GetDB().exec("CREATE TABLE IF NOT EXISTS Players ("
+		database = std::make_unique<SQLite::Database>(ArkApi::Tools::GetCurrentDir() + "/ArkApi/Plugins/ArkHomes/ArkHomes.db",
+			SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE);
+		database->exec("CREATE TABLE IF NOT EXISTS Players ("
 			"Id integer primary key autoincrement not null,"
 			"SteamId integer default 0,"
 			"Homes text default '{}',"
@@ -219,16 +230,15 @@ extern "C" __declspec(dllexport) void Plugin_Init()
 		HomeSystem::Init();
 		Teleport::Init();
 
-		auto& commands = ArkApi::GetCommands();
-		reload_registered = true;
-		commands.AddConsoleCommand("ArkHome.Reload", &ReloadConfig);
-		commands.AddRconCommand("ArkHome.Reload", &ReloadConfigRcon);
-		commands.AddOnTimerCallback("ArkHomes.Teleports", &Helper::UpdateTeleports);
-		timer_registered = true;
+		auto next = std::make_unique<Registrations>();
+		next->reload_console = PluginGuards::ConsoleCommand("ArkHome.Reload", &ReloadConfig);
+		next->reload_rcon = PluginGuards::RconCommand("ArkHome.Reload", &ReloadConfigRcon);
+		next->timer = PluginGuards::TimerCallback("ArkHomes.Teleports", &Helper::UpdateTeleports);
+		registrations = std::move(next);
 	}
 	catch (...)
 	{
-		Plugin_Unload();
+		Stop();
 		throw;
 	}
 }

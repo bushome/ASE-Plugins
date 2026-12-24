@@ -1,6 +1,7 @@
 #include "HomeSystem.h"
 
 #include "Helper.h"
+#include "PluginGuards.h"
 
 namespace
 {
@@ -9,7 +10,13 @@ namespace
 	constexpr int NonPlayerTeamMax = 50000;
 	DECLARE_HOOK(APrimalCharacter_TakeDamage, float, APrimalCharacter*, float, const FDamageEvent&, AController*, AActor*);
 
-	std::vector<FString> registered_commands;
+	struct Registrations
+	{
+		PluginGuards::HookGuard damage_hook;
+		std::vector<PluginGuards::Registration> chat_commands;
+	};
+
+	std::unique_ptr<Registrations> registrations;
 
 	struct SavedHomes
 	{
@@ -318,17 +325,18 @@ namespace
 	float Hook_APrimalCharacter_TakeDamage(APrimalCharacter* character, float amount, const FDamageEvent& event,
 		AController* instigator, AActor* causer)
 	{
-		uint64 steam_id = 0;
-		if (amount > 0 && Helper::HasPendingTeleports() && character->IsA(AShooterCharacter::GetPrivateStaticClass()))
+		// The original runs exactly once whatever happens here, and no exception may leave a hook.
+		const uint64 steam_id = PluginGuards::Guarded("ArkHomes damage", [&]() -> uint64
 		{
+			if (amount <= 0 || !Helper::HasPendingTeleports() || !character->IsA(AShooterCharacter::GetPrivateStaticClass()))
+				return 0;
 			auto* player = ArkApi::GetApiUtils().FindControllerFromCharacter(static_cast<AShooterCharacter*>(character));
-			if (player)
-				steam_id = ArkApi::IApiUtils::GetSteamIdFromController(player);
-		}
+			return player ? ArkApi::IApiUtils::GetSteamIdFromController(player) : 0;
+		}, []() -> uint64 { return 0; });
 
 		const float damage = APrimalCharacter_TakeDamage_original(character, amount, event, instigator, causer);
 		if (steam_id && damage > 0)
-			Helper::CancelTeleport(steam_id, true);
+			PluginGuards::Guarded("ArkHomes teleport interruption", [&] { Helper::CancelTeleport(steam_id, true); }, [] {});
 		return damage;
 	}
 }
@@ -342,29 +350,24 @@ namespace HomeSystem
 
 	void Init()
 	{
-		if (!ArkApi::GetHooks().SetHook(DamageHook, &Hook_APrimalCharacter_TakeDamage, &APrimalCharacter_TakeDamage_original))
-			throw std::runtime_error("ArkHomes could not install its damage hook");
+		auto next = std::make_unique<Registrations>();
+		next->damage_hook = PluginGuards::HookGuard(DamageHook, &Hook_APrimalCharacter_TakeDamage,
+			&APrimalCharacter_TakeDamage_original);
 
-		registered_commands.reserve(4);
-		const auto register_chat = [](const char* key, auto callback)
+		const auto register_chat = [&next](const char* key, auto callback)
 		{
-			registered_commands.push_back(ArkHome::GetText(key));
-			ArkApi::GetCommands().AddChatCommand(registered_commands.back(), callback);
+			next->chat_commands.push_back(PluginGuards::ChatCommand(ArkHome::GetText(key), callback));
 		};
+		next->chat_commands.reserve(4);
 		register_chat("AddHomeCmd", &AddHome);
 		register_chat("RemoveHomeCmd", &RemoveHome);
 		register_chat("ListHomesCmd", &ListHomes);
 		register_chat("HomeCmd", &TpHome);
+		registrations = std::move(next);
 	}
 
 	void Unload()
 	{
-		if (APrimalCharacter_TakeDamage_original &&
-			ArkApi::GetHooks().DisableHook(DamageHook, &Hook_APrimalCharacter_TakeDamage))
-			APrimalCharacter_TakeDamage_original = nullptr;
-
-		for (const auto& command : registered_commands)
-			ArkApi::GetCommands().RemoveChatCommand(command);
-		registered_commands.clear();
+		registrations.reset();
 	}
 }
