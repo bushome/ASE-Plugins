@@ -1,6 +1,6 @@
 # Testing
 
-How the ArkShop and Permissions changes in this fork were tested. Updated 21 December 2026, for ArkShop 4.0 and Permissions 3.0. Each change has its page in [docs/changes](docs/changes/README.md).
+How the ArkShop and Permissions changes in this fork were tested. Updated 31 December 2026, for ArkShop 4.1 and Permissions 3.0. Each change has its page in [docs/changes](docs/changes/README.md).
 
 Every build runs on a separate ASE test server (Aquatica build) before it goes live, with the same mods and plugins as the live maps, including third-party plugins and a Tip4serv web store. The full environment (game build, API build, every plugin and its version) is in [AseApi-Aquatica's TESTING.md](https://github.com/bushome/AseApi-Aquatica/blob/main/TESTING.md). ArkShop 3.06 and Permissions 2.1 run on all 8 live maps.
 
@@ -63,6 +63,22 @@ Aquatica test server, 20–21 December 2026, MariaDB, with ArkShopUI loaded (buy
 | 4.8 | Cross-server window trade to an offline player (atomic transfer) | Works as expected. Extends case 18 |
 
 `TimedPointsReward.Enabled` and `Interval` apply to a player from their next login; a reload changes the amounts from the next interval. Not run on 4.0: a startup that fails part-way.
+
+### ArkShop 4.1
+
+Aquatica test server, with ArkShopUI loaded and a relay between this one server and a test database.
+
+| Case | Result |
+|---|---|
+| Database unreachable at the start, no players (24 December 2026) | Boots, connects by itself once the database answers |
+| Database line in the log (31 December 2026) | Names the database, address and table |
+| Buying and timed points on MariaDB | Work, balances right |
+| Relay silent for two minutes with a player online | `DatabaseUnavailable` message, no freeze noticed, no flood of log lines |
+| Relay up again | Log: the database answers again after 120 seconds. Buying and timed points work without a reload |
+| Shop window trade to a player without a shop row | Refused, nothing moves |
+| SQLite: buying and timed points | Work |
+
+Not run in game on 4.1: joining while the database is down at the start, unloading during an outage, `/kit` and `/sell`.
 
 ## Permissions
 

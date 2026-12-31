@@ -11,7 +11,9 @@ This is an independently maintained fork of [ArkServerApi/ASE-Plugins](https://g
 
 The AseApi-Aquatica release archives may include a Permissions build. The independently versioned Permissions release in this repository is the source for the latest plugin update.
 
-## Changes
+## Changes from ArkShop 3.05 and Permissions 2.1
+
+These are the original versions this fork started from.
 
 Each change has its own page in [docs/changes](docs/changes/README.md) with the problem, the change and the test results.
 

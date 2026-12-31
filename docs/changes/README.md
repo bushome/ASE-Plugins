@@ -2,7 +2,7 @@
 
 Each change made in this fork has a page here: the problem, what changed, what it means for server owners, and how it was tested. The repository [README](../../README.md) lists them in short; [TESTING.md](../../TESTING.md) has the test environment and the full results.
 
-"Since" marks the release a change first shipped in: ArkShop 3.06 or 4.0, Permissions 2.1, 2.2 or 3.0. This fork's version numbers stay above upstream's, so a fork release never shares a number with an upstream one.
+"Since" marks the release a change first shipped in: ArkShop 3.06, 4.0 or 4.1, Permissions 2.1, 2.2 or 3.0. This fork's version numbers stay above upstream's, so a fork release never shares a number with an upstream one.
 
 New changes get a page here when they are added.
 
